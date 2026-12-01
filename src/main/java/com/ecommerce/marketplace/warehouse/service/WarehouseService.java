@@ -46,6 +46,41 @@ public class WarehouseService {
         return toResponse(warehouse);
     }
 
+    @Transactional
+    public WarehouseResponse updateWarehouse(UUID id, CreateWarehouseRequest request) {
+        Warehouse warehouse = warehouseRepository.findById(id)
+            .orElseThrow(() -> new ResourceNotFoundException("Warehouse", id.toString()));
+
+        warehouseRepository.findByCode(request.getCode()).ifPresent(existing -> {
+            if (!existing.getId().equals(id)) {
+                throw new BusinessRuleException("Warehouse code already exists", "DUPLICATE_WAREHOUSE_CODE");
+            }
+        });
+
+        warehouse.setName(request.getName());
+        warehouse.setCode(request.getCode());
+        warehouse.setAddressLine1(request.getAddressLine1());
+        warehouse.setAddressLine2(request.getAddressLine2());
+        warehouse.setCity(request.getCity());
+        warehouse.setState(request.getState());
+        warehouse.setPincode(request.getPincode());
+        warehouse.setContactNumber(request.getContactNumber());
+        warehouse.setEmail(request.getEmail());
+
+        warehouse = warehouseRepository.save(warehouse);
+        log.info("Updated warehouse {} ({})", warehouse.getName(), warehouse.getCode());
+        return toResponse(warehouse);
+    }
+
+    @Transactional
+    public WarehouseResponse toggleWarehouseActive(UUID id) {
+        Warehouse warehouse = warehouseRepository.findById(id)
+            .orElseThrow(() -> new ResourceNotFoundException("Warehouse", id.toString()));
+        warehouse.setIsActive(!Boolean.TRUE.equals(warehouse.getIsActive()));
+        warehouse = warehouseRepository.save(warehouse);
+        return toResponse(warehouse);
+    }
+
     @Transactional(readOnly = true)
     public WarehouseResponse getWarehouseById(UUID id) {
         Warehouse warehouse = warehouseRepository.findById(id)
@@ -56,6 +91,13 @@ public class WarehouseService {
     @Transactional(readOnly = true)
     public List<WarehouseResponse> getAllActiveWarehouses() {
         return warehouseRepository.findByIsActiveTrue().stream()
+            .map(this::toResponse)
+            .collect(Collectors.toList());
+    }
+
+    @Transactional(readOnly = true)
+    public List<WarehouseResponse> getAllWarehouses() {
+        return warehouseRepository.findAll().stream()
             .map(this::toResponse)
             .collect(Collectors.toList());
     }

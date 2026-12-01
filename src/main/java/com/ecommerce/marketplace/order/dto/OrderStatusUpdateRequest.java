@@ -13,4 +13,8 @@ public class OrderStatusUpdateRequest {
 
     @NotNull(message = "Status is required")
     private OrderStatus status;
+
+    /** Required for admin overrides; stored in the status history. */
+    @jakarta.validation.constraints.Size(max = 500, message = "Reason must be at most 500 characters")
+    private String reason;
 }

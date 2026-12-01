@@ -123,6 +123,9 @@ spring:
 
 # ─── Application Configuration ──────────────────────────────
 app:
+  admin:
+    seed:
+      enabled: ${ADMIN_SEED_ENABLED:false}
   kafka:
     enabled: ${KAFKA_ENABLED:false}
   shedlock:
@@ -251,6 +254,15 @@ server:
     include-message: always
     include-binding-errors: always
 
+# dev: also write the log to a file (errors and stack traces can be read without the terminal)
+logging:
+  file:
+    name: ${LOG_FILE:logs/backend.log}
+  logback:
+    rollingpolicy:
+      max-file-size: 10MB
+      max-history: 3
+
 ---
 # ─── Production Profile ──────────────────────────────────
 spring:
@@ -259,7 +271,7 @@ spring:
       on-profile: prod
   jpa:
     hibernate:
-      ddl-auto: ${SPRING_JPA_HIBERNATE_DDL_AUTO:update}
+      ddl-auto: ${SPRING_JPA_HIBERNATE_DDL_AUTO:validate}
 
 server:
   error:
@@ -267,12 +279,15 @@ server:
     include-binding-errors: never
 
 app:
+  admin:
+    seed:
+      enabled: ${ADMIN_SEED_ENABLED:false}
   kafka:
     enabled: ${KAFKA_ENABLED:false}
   shedlock:
     enabled: ${SHEDLOCK_ENABLED:false}
   jwt:
-    secret: ${JWT_SECRET:your-256-bit-secret-key-change-in-production-must-be-at-least-32-chars}
+    secret: ${JWT_SECRET}
   cors:
     allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000}
 

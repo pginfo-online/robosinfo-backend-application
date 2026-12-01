@@ -33,6 +33,23 @@ public class UserController {
         return ResponseEntity.ok(ApiResponse.success(profile));
     }
 
+    public record PasswordRequest(String currentPassword,
+                                  @jakarta.validation.constraints.NotBlank(message = "New password is required") String newPassword) {}
+
+    @GetMapping("/me/password")
+    @Operation(summary = "Whether the current user has a password (OTP-only accounts don't)")
+    public ResponseEntity<ApiResponse<Map<String, Boolean>>> passwordStatus(@AuthenticationPrincipal UserPrincipal principal) {
+        return ResponseEntity.ok(ApiResponse.success(Map.of("hasPassword", userService.hasPassword(principal.getId()))));
+    }
+
+    @PostMapping("/me/password")
+    @Operation(summary = "Set or change the current user's password (signs out other sessions)")
+    public ResponseEntity<ApiResponse<Void>> changePassword(@AuthenticationPrincipal UserPrincipal principal,
+                                                            @Valid @RequestBody PasswordRequest request) {
+        userService.changePassword(principal.getId(), request.currentPassword(), request.newPassword());
+        return ResponseEntity.ok(ApiResponse.success("Password updated", null));
+    }
+
     @PutMapping("/me")
     @Operation(summary = "Update current authenticated user profile")
     public ResponseEntity<ApiResponse<UserProfileResponse>> updateCurrentUser(

@@ -7,6 +7,7 @@ import com.ecommerce.marketplace.catalog.dto.CategoryResponse;
 import com.ecommerce.marketplace.catalog.service.CategoryService;
 import com.ecommerce.marketplace.common.dto.ApiResponse;
 import com.ecommerce.marketplace.common.exception.BusinessRuleException;
+import com.ecommerce.marketplace.common.security.FileUploadValidator;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -98,16 +99,7 @@ public class CategoryController {
             @PathVariable UUID id,
             @RequestParam("file") MultipartFile file) {
 
-        if (file == null || file.isEmpty()) {
-            throw new BusinessRuleException("Cannot upload empty file", "EMPTY_FILE");
-        }
-
-        String originalFilename = file.getOriginalFilename() != null ? file.getOriginalFilename() : "upload";
-        String extension = "";
-        int dotIdx = originalFilename.lastIndexOf('.');
-        if (dotIdx > 0) {
-            extension = originalFilename.substring(dotIdx + 1).toLowerCase();
-        }
+        String extension = FileUploadValidator.validateImage(file);
 
         String imageUrl;
 

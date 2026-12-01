@@ -6,7 +6,7 @@ import org.springframework.scheduling.annotation.EnableAsync;
 
 import com.ecommerce.marketplace.config.DotenvLoader;
 
-@SpringBootApplication
+@SpringBootApplication  
 @EnableAsync
 public class MarketplaceApplication {
 

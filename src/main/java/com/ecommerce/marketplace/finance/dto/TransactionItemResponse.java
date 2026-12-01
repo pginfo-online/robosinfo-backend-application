@@ -18,7 +18,10 @@ public class TransactionItemResponse {
     private String orderNumber;
     private String productTitle;
     private Long grossAmountPaisa;
-    private Integer referralFeePercent;
+    /** Seller commission rate applied, in basis points (1000 = 10%). */
+    private Integer commissionRateBps;
+    /** Estimates until a settlement is generated; settlements are authoritative. */
+    private Boolean estimated;
     private Long commissionPaisa;
     private Long fixedFeePaisa;
     private Long gstOnFeePaisa;

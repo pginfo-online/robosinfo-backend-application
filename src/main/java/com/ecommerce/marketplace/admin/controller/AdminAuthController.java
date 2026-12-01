@@ -2,6 +2,7 @@ package com.ecommerce.marketplace.admin.controller;
 
 import com.ecommerce.marketplace.admin.dto.AdminLoginRequest;
 import com.ecommerce.marketplace.admin.dto.AdminLoginResponse;
+import com.ecommerce.marketplace.audit.service.AuditLogService;
 import com.ecommerce.marketplace.common.dto.ApiResponse;
 import com.ecommerce.marketplace.common.exception.UnauthorizedException;
 import com.ecommerce.marketplace.identity.dto.AuthResponse;
@@ -9,6 +10,8 @@ import com.ecommerce.marketplace.identity.dto.LoginRequest;
 import com.ecommerce.marketplace.identity.dto.TokenRefreshRequest;
 import com.ecommerce.marketplace.identity.model.RoleName;
 import com.ecommerce.marketplace.identity.model.User;
+import com.ecommerce.marketplace.identity.model.UserRole;
+import com.ecommerce.marketplace.identity.model.UserStatus;
 import com.ecommerce.marketplace.identity.repository.UserRepository;
 import com.ecommerce.marketplace.identity.security.UserPrincipal;
 import com.ecommerce.marketplace.identity.service.AuthService;
@@ -21,6 +24,9 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.List;
+import java.util.Map;
+
 @Slf4j
 @RestController
 @RequestMapping("/api/v1/admin/auth")
@@ -30,6 +36,7 @@ public class AdminAuthController {
 
     private final AuthService authService;
     private final UserRepository userRepository;
+    private final AuditLogService auditLogService;
 
     @PostMapping("/login")
     @Operation(summary = "Authenticate platform administrator")
@@ -45,20 +52,22 @@ public class AdminAuthController {
         }
 
         boolean hasAdminRole = authResponse.getUser().getRoles().stream()
-            .anyMatch(r -> r.contains("ADMIN") || r.contains("SUPER_ADMIN"));
+            .anyMatch(r -> RoleName.ROLE_ADMIN.name().equals(r) || RoleName.ROLE_SUPER_ADMIN.name().equals(r));
 
         if (!hasAdminRole) {
             throw new UnauthorizedException("ACCESS_DENIED", "Access denied: User account is not an administrator");
         }
 
-        boolean isSuperAdmin = authResponse.getUser().getRoles().contains("ROLE_SUPER_ADMIN");
+        boolean isSuperAdmin = authResponse.getUser().getRoles().contains(RoleName.ROLE_SUPER_ADMIN.name());
         String primaryRole = isSuperAdmin ? "SUPER_ADMIN" : "OPS_ADMIN";
+        List<String> roleList = authResponse.getUser().getRoles().stream().sorted().toList();
 
         AdminLoginResponse.AdminUserDto adminDto = AdminLoginResponse.AdminUserDto.builder()
             .id(authResponse.getUser().getId())
             .email(authResponse.getUser().getEmail())
-            .fullName(authResponse.getUser().getName() != null ? authResponse.getUser().getName() : "Super Administrator")
+            .fullName(authResponse.getUser().getName() != null ? authResponse.getUser().getName() : "Administrator")
             .role(primaryRole)
+            .roles(roleList)
             .mfaEnabled(false)
             .build();
 
@@ -69,7 +78,18 @@ public class AdminAuthController {
             .requiresMfa(false)
             .build();
 
-        log.info("Admin successfully authenticated: {} with roles: {}", authResponse.getUser().getEmail(), authResponse.getUser().getRoles());
+        auditLogService.record(
+            authResponse.getUser().getId(),
+            isSuperAdmin ? RoleName.ROLE_SUPER_ADMIN.name() : RoleName.ROLE_ADMIN.name(),
+            "ADMIN_LOGIN",
+            "USER",
+            authResponse.getUser().getId(),
+            null,
+            Map.of("email", authResponse.getUser().getEmail(), "role", primaryRole),
+            "Admin authenticated via control plane"
+        );
+
+        log.info("Admin successfully authenticated: {} with roles: {}", authResponse.getUser().getEmail(), roleList);
         return ResponseEntity.ok(ApiResponse.success("Admin authorized successfully", response));
     }
 
@@ -77,7 +97,40 @@ public class AdminAuthController {
     @Operation(summary = "Refresh admin session token")
     public ResponseEntity<ApiResponse<AuthResponse>> refresh(@Valid @RequestBody TokenRefreshRequest request) {
         AuthResponse response = authService.refreshToken(request);
+        if (response.getUser() == null || response.getUser().getRoles() == null) {
+            throw new UnauthorizedException("ACCESS_DENIED", "Access denied: Missing role permissions");
+        }
+        boolean hasAdminRole = response.getUser().getRoles().stream()
+            .anyMatch(r -> RoleName.ROLE_ADMIN.name().equals(r) || RoleName.ROLE_SUPER_ADMIN.name().equals(r));
+        if (!hasAdminRole) {
+            throw new UnauthorizedException("ACCESS_DENIED", "Access denied: Account no longer holds administrator role");
+        }
+        if (response.getUser().getStatus() != UserStatus.ACTIVE) {
+            throw new UnauthorizedException("ACCOUNT_SUSPENDED", "Administrator account is not active");
+        }
         return ResponseEntity.ok(ApiResponse.success("Token refreshed successfully", response));
+    }
+
+    @PostMapping("/logout")
+    @Operation(summary = "Revoke admin refresh token and end session")
+    public ResponseEntity<ApiResponse<Void>> logout(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @RequestBody(required = false) Map<String, String> body) {
+        String refreshToken = body != null ? body.get("refreshToken") : null;
+        authService.logout(refreshToken);
+        if (principal != null) {
+            auditLogService.record(
+                principal.getId(),
+                "ROLE_ADMIN",
+                "ADMIN_LOGOUT",
+                "USER",
+                principal.getId(),
+                null,
+                null,
+                "Admin logged out"
+            );
+        }
+        return ResponseEntity.ok(ApiResponse.success("Logged out successfully", null));
     }
 
     @GetMapping("/me")
@@ -91,8 +144,18 @@ public class AdminAuthController {
         User user = userRepository.findById(principal.getId())
             .orElseThrow(() -> new UnauthorizedException("USER_NOT_FOUND", "Admin profile not found"));
 
-        boolean isSuperAdmin = user.getRoles().stream()
-            .anyMatch(r -> r.getRole() == RoleName.ROLE_SUPER_ADMIN.name());
+        List<String> roleList = user.getRoles().stream()
+            .map(UserRole::getRole)
+            .sorted()
+            .toList();
+
+        boolean hasAdminRole = roleList.stream()
+            .anyMatch(r -> RoleName.ROLE_ADMIN.name().equals(r) || RoleName.ROLE_SUPER_ADMIN.name().equals(r));
+        if (!hasAdminRole) {
+            throw new UnauthorizedException("ACCESS_DENIED", "Access denied: Account is not an administrator");
+        }
+
+        boolean isSuperAdmin = roleList.contains(RoleName.ROLE_SUPER_ADMIN.name());
         String primaryRole = isSuperAdmin ? "SUPER_ADMIN" : "OPS_ADMIN";
 
         AdminLoginResponse.AdminUserDto adminDto = AdminLoginResponse.AdminUserDto.builder()
@@ -100,6 +163,7 @@ public class AdminAuthController {
             .email(user.getEmail())
             .fullName(user.getName())
             .role(primaryRole)
+            .roles(roleList)
             .mfaEnabled(false)
             .build();
 

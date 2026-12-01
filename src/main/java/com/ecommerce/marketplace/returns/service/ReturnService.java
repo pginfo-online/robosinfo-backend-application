@@ -61,7 +61,7 @@ public class ReturnService {
             .orElseThrow(() -> new ResourceNotFoundException("Order", request.getOrderId().toString()));
 
         if (!order.getCustomerId().equals(customerId)) {
-            throw new BusinessRuleException("Order does not belong to this customer", "FORBIDDEN");
+            throw new ResourceNotFoundException("Order", request.getOrderId().toString());
         }
 
         if (order.getStatus() != OrderStatus.DELIVERED) {
@@ -138,8 +138,8 @@ public class ReturnService {
     }
 
     @Transactional
-    public ReturnResponse approveReturn(UUID approverId, UUID returnId) {
-        ReturnRequest ret = getReturnOrThrow(returnId);
+    public ReturnResponse approveReturn(UUID approverId, UUID sellerScope, UUID returnId) {
+        ReturnRequest ret = getDecidableReturn(sellerScope, returnId);
         ret.setStatus(ReturnStatus.APPROVED);
         ret.setApprovedBy(approverId);
         ret = returnRequestRepository.save(ret);
@@ -148,8 +148,8 @@ public class ReturnService {
     }
 
     @Transactional
-    public ReturnResponse rejectReturn(UUID approverId, UUID returnId, String reason) {
-        ReturnRequest ret = getReturnOrThrow(returnId);
+    public ReturnResponse rejectReturn(UUID approverId, UUID sellerScope, UUID returnId, String reason) {
+        ReturnRequest ret = getDecidableReturn(sellerScope, returnId);
         ret.setStatus(ReturnStatus.REJECTED);
         ret.setRejectionReason(reason);
         ret.setApprovedBy(approverId);
@@ -263,9 +263,33 @@ public class ReturnService {
 
     @Transactional(readOnly = true)
     public PageResponse<ReturnResponse> getSellerReturns(UUID sellerId, Pageable pageable) {
-        Page<ReturnRequest> page = returnRequestRepository.findBySellerId(sellerId, pageable);
+        return getSellerReturns(sellerId, null, pageable);
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<ReturnResponse> getSellerReturns(UUID sellerId, ReturnStatus status, Pageable pageable) {
+        Page<ReturnRequest> page = status == null
+            ? returnRequestRepository.findBySellerId(sellerId, pageable)
+            : returnRequestRepository.findBySellerIdAndStatus(sellerId, status, pageable);
         List<ReturnResponse> data = page.getContent().stream().map(this::toResponse).collect(Collectors.toList());
         return new PageResponse<>(data, page.getTotalElements(), null, page.hasNext());
+    }
+
+    /**
+     * Loads a return the caller may approve/reject. {@code sellerScope} is the caller's sellers.id,
+     * or null for admins. Other sellers' returns are reported as not found.
+     */
+    private ReturnRequest getDecidableReturn(UUID sellerScope, UUID returnId) {
+        ReturnRequest ret = getReturnOrThrow(returnId);
+        if (sellerScope != null && !sellerScope.equals(ret.getSellerId())) {
+            throw new ResourceNotFoundException("Return Request", returnId.toString());
+        }
+        if (ret.getStatus() != ReturnStatus.REQUESTED) {
+            throw new BusinessRuleException(
+                "Only returns in REQUESTED state can be approved or rejected (current: " + ret.getStatus() + ")",
+                "INVALID_RETURN_STATE");
+        }
+        return ret;
     }
 
     private ReturnRequest getReturnOrThrow(UUID returnId) {

@@ -15,6 +15,7 @@ public class ReviewResponse {
     private UUID id;
     private UUID customerId;
     private UUID productId;
+    private String productTitle;
     private UUID variantId;
     private UUID orderId;
     private UUID orderItemId;

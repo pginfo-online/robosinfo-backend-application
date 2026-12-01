@@ -25,13 +25,15 @@ public class BrandService {
     @Transactional
     @CacheEvict(value = "brands", allEntries = true)
     public BrandResponse createBrand(BrandRequest request) {
-        String slug = request.getSlug() != null ? request.getSlug() : generateSlug(request.getName());
+        String slug = request.getSlug() != null && !request.getSlug().isBlank()
+            ? request.getSlug().trim()
+            : generateSlug(request.getName());
         if (brandRepository.existsBySlug(slug)) {
             throw new BusinessRuleException("Brand slug already exists", "SLUG_ALREADY_EXISTS");
         }
 
         Brand brand = Brand.builder()
-            .name(request.getName())
+            .name(request.getName().trim())
             .slug(slug)
             .logoUrl(request.getLogoUrl())
             .isActive(true)
@@ -39,6 +41,46 @@ public class BrandService {
 
         brand = brandRepository.save(brand);
         return toBrandResponse(brand);
+    }
+
+    @Transactional
+    @CacheEvict(value = "brands", allEntries = true)
+    public BrandResponse updateBrand(UUID id, BrandRequest request) {
+        Brand brand = brandRepository.findById(id)
+            .orElseThrow(() -> new ResourceNotFoundException("Brand", id.toString()));
+
+        String newSlug = request.getSlug() != null && !request.getSlug().isBlank()
+            ? request.getSlug().trim()
+            : generateSlug(request.getName());
+        if (!newSlug.equals(brand.getSlug()) && brandRepository.existsBySlug(newSlug)) {
+            throw new BusinessRuleException("Brand slug already exists", "SLUG_ALREADY_EXISTS");
+        }
+
+        brand.setName(request.getName().trim());
+        brand.setSlug(newSlug);
+        if (request.getLogoUrl() != null) {
+            brand.setLogoUrl(request.getLogoUrl());
+        }
+        brand = brandRepository.save(brand);
+        return toBrandResponse(brand);
+    }
+
+    @Transactional
+    @CacheEvict(value = "brands", allEntries = true)
+    public BrandResponse toggleBrandActive(UUID id) {
+        Brand brand = brandRepository.findById(id)
+            .orElseThrow(() -> new ResourceNotFoundException("Brand", id.toString()));
+        brand.setIsActive(!Boolean.TRUE.equals(brand.getIsActive()));
+        return toBrandResponse(brandRepository.save(brand));
+    }
+
+    @Transactional
+    @CacheEvict(value = "brands", allEntries = true)
+    public void deleteBrand(UUID id) {
+        Brand brand = brandRepository.findById(id)
+            .orElseThrow(() -> new ResourceNotFoundException("Brand", id.toString()));
+        brand.setIsActive(false);
+        brandRepository.save(brand);
     }
 
     @Transactional(readOnly = true)

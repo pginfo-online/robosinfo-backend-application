@@ -36,6 +36,9 @@ public class InventoryService {
     private final InventoryLedgerRepository ledgerRepository;
     private final ProductVariantRepository variantRepository;
     private final ProductImageRepository imageRepository;
+    private final com.ecommerce.marketplace.catalog.repository.SellerListingRepository listingRepository;
+    private final com.ecommerce.marketplace.warehouse.repository.WarehouseRepository warehouseRepository;
+    private final com.ecommerce.marketplace.wms.service.WmsStock wmsStock;
 
     @Value("${app.inventory.reservation-expiry-minutes:10}")
     private int reservationExpiryMinutes;
@@ -45,9 +48,36 @@ public class InventoryService {
 
     @Transactional
     public InventoryStockResponse adjustStock(UUID sellerId, AdjustStockRequest request) {
+        // a seller may only stock variants they actually sell
+        if (listingRepository.findBySellerIdAndVariantId(sellerId, request.getVariantId()).isEmpty()) {
+            throw new ResourceNotFoundException("Listing for variant", request.getVariantId().toString());
+        }
+        InventoryEventType type = request.getEventType() != null ? request.getEventType() : InventoryEventType.ADJUSTMENT;
+        int qty = request.getQtyChange() == null ? 0 : request.getQtyChange();
+        if (qty == 0) {
+            throw new BusinessRuleException("Quantity change must not be zero", "INVALID_QUANTITY");
+        }
+        switch (type) {
+            case STOCK_IN -> { if (qty < 0) throw new BusinessRuleException("Stock in must be a positive quantity", "INVALID_QUANTITY"); }
+            case STOCK_OUT, DAMAGED -> { if (qty > 0) throw new BusinessRuleException(type + " must be a negative quantity", "INVALID_QUANTITY"); }
+            case ADJUSTMENT -> { }
+            default -> throw new BusinessRuleException("Event type " + type + " is system-managed", "INVALID_EVENT_TYPE");
+        }
         UUID warehouseId = request.getWarehouseId() != null ? request.getWarehouseId() : DEFAULT_WAREHOUSE_ID;
 
         Inventory inventory = inventoryRepository.findByVariantIdAndSellerIdForUpdate(request.getVariantId(), sellerId)
+            .map(existing -> {
+                // Warehouse-held stock: added units wait for putaway (staff shelve them); the seller may only remove
+                // units that aren't on a shelf yet, so bin counts always match the physical total.
+                if (qty < 0 && existing.getWarehouseId() != null && !DEFAULT_WAREHOUSE_ID.equals(existing.getWarehouseId())
+                        && warehouseRepository.existsById(existing.getWarehouseId())) {
+                    int unshelved = wmsStock.awaitingPutaway(existing.getWarehouseId(), existing);
+                    if (unshelved < -qty) {
+                        throw new BusinessRuleException("Only " + unshelved + " unit(s) aren't on a warehouse shelf yet. Ask the warehouse to remove shelved units.", "UNITS_ON_SHELVES");
+                    }
+                }
+                return existing;
+            })
             .orElseGet(() -> Inventory.builder()
                 .variantId(request.getVariantId())
                 .sellerId(sellerId)
@@ -200,6 +230,37 @@ public class InventoryService {
         ledgerRepository.save(ledger);
     }
 
+    /**
+     * A cancelled order item gives its stock back: a still-held reservation is released; a confirmed one (paid order,
+     * stock already deducted) is added back to physical stock. Warehouse units that were picked out of a bin show up
+     * as "awaiting putaway" until staff put them back.
+     */
+    @Transactional
+    public void returnCancelledStock(UUID reservationKey, UUID orderId) {
+        InventoryReservation reservation = reservationRepository.findByReservationKey(reservationKey).orElse(null);
+        if (reservation == null) return;
+        if (reservation.getStatus() == ReservationStatus.HELD) {
+            releaseReservation(reservationKey);
+            return;
+        }
+        if (reservation.getStatus() != ReservationStatus.CONFIRMED) return; // already released / expired
+        Inventory inventory = inventoryRepository.findByIdForUpdate(reservation.getInventoryId())
+            .orElseThrow(() -> new ResourceNotFoundException("Inventory", reservation.getInventoryId().toString()));
+        inventory.setPhysicalQty(inventory.getPhysicalQty() + reservation.getQty());
+        inventoryRepository.save(inventory);
+        reservation.setStatus(ReservationStatus.RELEASED);
+        reservation.setReleasedAt(Instant.now());
+        reservationRepository.save(reservation);
+        ledgerRepository.save(InventoryLedger.builder()
+            .inventoryId(inventory.getId())
+            .eventType(InventoryEventType.STOCK_IN)
+            .qtyChange(reservation.getQty())
+            .referenceType("ORDER_CANCELLED")
+            .referenceId(orderId)
+            .reason("Restocked units of a cancelled order item")
+            .build());
+    }
+
     @Transactional
     public void expireReservation(UUID reservationKey) {
         InventoryReservation reservation = reservationRepository.findByReservationKey(reservationKey)
@@ -283,23 +344,15 @@ public class InventoryService {
     public PageResponse<InventoryDetailResponse> getMyStockEnriched(
             UUID sellerId, Pageable pageable, String statusFilter, String search) {
 
-        Page<Inventory> page = inventoryRepository.findBySellerId(sellerId, pageable);
-
+        String status = statusFilter == null || statusFilter.isBlank() || statusFilter.equalsIgnoreCase("ALL")
+            ? null : statusFilter.trim().toUpperCase();
+        if (status != null && !java.util.Set.of("IN_STOCK", "LOW_STOCK", "OUT_OF_STOCK").contains(status)) {
+            throw new BusinessRuleException("Unknown stock status: " + statusFilter, "INVALID_FILTER");
+        }
+        String q = search == null || search.isBlank() ? null : search.trim();
+        Page<Inventory> page = inventoryRepository.searchSellerStock(sellerId, status, q, pageable);
         List<InventoryDetailResponse> enrichedList = page.getContent().stream()
             .map(this::toInventoryDetailResponse)
-            .filter(item -> {
-                if (statusFilter != null && !statusFilter.isBlank() && !statusFilter.equalsIgnoreCase("ALL")) {
-                    if (!statusFilter.equalsIgnoreCase(item.getStockStatus())) {
-                        return false;
-                    }
-                }
-                if (search != null && !search.isBlank()) {
-                    String q = search.toLowerCase().trim();
-                    return (item.getProductTitle() != null && item.getProductTitle().toLowerCase().contains(q))
-                        || (item.getSku() != null && item.getSku().toLowerCase().contains(q));
-                }
-                return true;
-            })
             .collect(Collectors.toList());
 
         return new PageResponse<>(enrichedList, page.getTotalElements(), null, page.hasNext());
@@ -314,8 +367,10 @@ public class InventoryService {
     }
 
     @Transactional(readOnly = true)
-    public PageResponse<StockAuditLogResponse> getInventoryAuditLogs(UUID sellerId, Pageable pageable) {
-        List<Inventory> sellerInvs = inventoryRepository.findBySellerId(sellerId);
+    public PageResponse<StockAuditLogResponse> getInventoryAuditLogs(UUID sellerId, UUID variantFilter, Pageable pageable) {
+        List<Inventory> sellerInvs = inventoryRepository.findBySellerId(sellerId).stream()
+            .filter(inv -> variantFilter == null || inv.getVariantId().equals(variantFilter))
+            .collect(Collectors.toList());
         if (sellerInvs.isEmpty()) {
             return PageResponse.empty();
         }

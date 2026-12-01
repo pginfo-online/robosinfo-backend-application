@@ -18,4 +18,24 @@ public interface OrderItemRepository extends JpaRepository<OrderItem, UUID> {
     Page<OrderItem> findBySellerIdOrderByCreatedAtDesc(UUID sellerId, Pageable pageable);
 
     Page<OrderItem> findBySellerIdAndStatus(UUID sellerId, OrderItemStatus status, Pageable pageable);
+
+    List<OrderItem> findBySellerIdAndCreatedAtBetween(UUID sellerId, java.time.Instant from, java.time.Instant to);
+
+    @org.springframework.data.jpa.repository.Query("""
+        SELECT oi FROM OrderItem oi JOIN oi.order o
+        WHERE oi.sellerId = :sellerId
+          AND (:status IS NULL OR oi.status = :status)
+          AND (CAST(:from AS timestamp) IS NULL OR oi.createdAt >= :from)
+          AND (CAST(:to AS timestamp) IS NULL OR oi.createdAt < :to)
+          AND (:search IS NULL
+               OR LOWER(o.orderNumber) LIKE LOWER(CONCAT('%', CAST(:search AS string), '%'))
+               OR LOWER(CAST(oi.productSnapshot AS string)) LIKE LOWER(CONCAT('%', CAST(:search AS string), '%')))
+        """)
+    Page<OrderItem> searchSellerItems(
+        @org.springframework.data.repository.query.Param("sellerId") UUID sellerId,
+        @org.springframework.data.repository.query.Param("status") OrderItemStatus status,
+        @org.springframework.data.repository.query.Param("search") String search,
+        @org.springframework.data.repository.query.Param("from") java.time.Instant from,
+        @org.springframework.data.repository.query.Param("to") java.time.Instant to,
+        Pageable pageable);
 }

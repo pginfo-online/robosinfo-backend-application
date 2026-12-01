@@ -25,6 +25,7 @@ import java.util.UUID;
 public class ReviewController {
 
     private final ReviewService reviewService;
+    private final com.ecommerce.marketplace.seller.security.CurrentSellerService currentSellerService;
 
     @PostMapping
     @Operation(summary = "Submit a verified buyer product review for a delivered order item")
@@ -67,7 +68,7 @@ public class ReviewController {
             @AuthenticationPrincipal UserPrincipal principal,
             @PathVariable UUID id,
             @Valid @RequestBody SellerReviewResponseRequest request) {
-        ReviewResponse response = reviewService.addSellerResponse(principal.getId(), id, request.getResponse());
+        ReviewResponse response = reviewService.addSellerResponse(currentSellerService.requireActiveId(principal), id, request.getResponse());
         return ResponseEntity.ok(ApiResponse.success("Seller response posted", response));
     }
 
@@ -78,5 +79,17 @@ public class ReviewController {
             @PageableDefault(size = 10) Pageable pageable) {
         PageResponse<ReviewResponse> response = reviewService.getCustomerReviews(principal.getId(), pageable);
         return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @GetMapping("/seller/me")
+    @PreAuthorize("hasRole('SELLER')")
+    @Operation(summary = "Reviews on the current seller's items")
+    public ResponseEntity<ApiResponse<PageResponse<ReviewResponse>>> getSellerReviews(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @RequestParam(defaultValue = "false") boolean unansweredOnly,
+            @org.springframework.data.web.PageableDefault(size = 20, sort = "createdAt",
+                direction = org.springframework.data.domain.Sort.Direction.DESC) Pageable pageable) {
+        return ResponseEntity.ok(ApiResponse.success(
+            reviewService.getSellerReviews(currentSellerService.requireId(principal), unansweredOnly, pageable)));
     }
 }

@@ -23,6 +23,7 @@ public class NotificationHub {
     private final PushNotificationService pushNotificationService;
     private final EmailNotificationService emailNotificationService;
     private final NotificationLogRepository notificationLogRepository;
+    private final org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     @Transactional
     public void dispatchOrderPlaced(UUID customerId, String customerEmail, String orderNumber, BigDecimal totalAmount) {
@@ -77,8 +78,56 @@ public class NotificationHub {
 
     @Transactional(readOnly = true)
     public Page<NotificationResponse> getMyNotifications(UUID customerId, Pageable pageable) {
-        return notificationLogRepository.findByUserIdOrderBySentAtDesc(customerId, pageable)
-                .map(this::mapToResponse);
+        return getMyNotifications(customerId, false, pageable);
+    }
+
+    @Transactional(readOnly = true)
+    public Page<NotificationResponse> getMyNotifications(UUID userId, boolean unreadOnly, Pageable pageable) {
+        Page<NotificationLog> page = unreadOnly
+                ? notificationLogRepository.findByUserIdAndReadAtIsNullOrderBySentAtDesc(userId, pageable)
+                : notificationLogRepository.findByUserIdOrderBySentAtDesc(userId, pageable);
+        return page.map(this::mapToResponse);
+    }
+
+    @Transactional(readOnly = true)
+    public long unreadCount(UUID userId) {
+        return notificationLogRepository.countByUserIdAndReadAtIsNull(userId);
+    }
+
+    /** Marks one of the caller's notifications read; other users' notifications are reported as not found. */
+    @Transactional
+    public NotificationResponse markRead(UUID userId, UUID notificationId) {
+        NotificationLog n = notificationLogRepository.findByIdAndUserId(notificationId, userId)
+                .orElseThrow(() -> new com.ecommerce.marketplace.common.exception.ResourceNotFoundException(
+                        "Notification", notificationId.toString()));
+        if (n.getReadAt() == null) {
+            n.setReadAt(Instant.now());
+            n = notificationLogRepository.save(n);
+        }
+        return mapToResponse(n);
+    }
+
+    @Transactional
+    public int markAllRead(UUID userId) {
+        return notificationLogRepository.markAllRead(userId, Instant.now());
+    }
+
+    /** Records an in-app notification (no push/email). */
+    @Transactional
+    public void notifyInApp(UUID userId, NotificationType type, String title, String body) {
+        logNotification(userId, type, NotificationChannel.IN_APP, title, body);
+    }
+
+    /** In-app notification to every staff member assigned to this warehouse. */
+    @Transactional
+    public void notifyWarehouseStaff(UUID warehouseId, String title, String body) {
+        if (warehouseId == null) return;
+        for (UUID staff : jdbc.queryForList("""
+                SELECT DISTINCT user_id FROM identity_schema.user_roles
+                WHERE role = 'ROLE_WAREHOUSE_STAFF' AND resource_type = 'WAREHOUSE' AND resource_id = ?
+                """, UUID.class, warehouseId)) {
+            logNotification(staff, NotificationType.WAREHOUSE_TASK, NotificationChannel.IN_APP, title, body);
+        }
     }
 
     private void logNotification(UUID userId, NotificationType type, NotificationChannel channel, String title, String body) {
@@ -104,6 +153,7 @@ public class NotificationHub {
                 .body(log.getBody())
                 .status(log.getStatus())
                 .sentAt(log.getSentAt())
+                .readAt(log.getReadAt())
                 .build();
     }
 }

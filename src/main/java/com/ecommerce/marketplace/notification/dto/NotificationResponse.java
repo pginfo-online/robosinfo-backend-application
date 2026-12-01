@@ -22,4 +22,5 @@ public class NotificationResponse {
     private String body;
     private NotificationStatus status;
     private Instant sentAt;
+    private Instant readAt;
 }

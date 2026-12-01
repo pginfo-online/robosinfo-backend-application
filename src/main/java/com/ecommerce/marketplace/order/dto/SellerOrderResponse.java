@@ -39,6 +39,19 @@ public class SellerOrderResponse {
     private String orderStatus;
     private String carrierName;
     private String trackingNumber;
+    private String trackingUrl;
+    private java.time.Instant packedAt;
+    private java.time.Instant shippedAt;
+    private java.time.Instant cancelledAt;
+    private String cancelReason;
+    /** Actions the seller may take now: PACK, SHIP, CANCEL. Computed server-side from the state machine. */
+    private java.util.List<String> allowedActions;
+
+    /** On a warehouse pick list: the seller can no longer cancel it. */
+    private boolean inWarehouseFulfilment;
+
+    /** Picked, packed and shipped by a marketplace warehouse, not by the seller. */
+    private boolean fulfilledByWarehouse;
 
     private Instant createdAt;
 }

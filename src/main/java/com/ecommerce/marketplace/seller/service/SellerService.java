@@ -90,10 +90,7 @@ public class SellerService {
 
     @Transactional
     public DocumentResponse uploadDocument(UUID sellerId, DocumentUploadRequest request) {
-        // Verify seller exists
-        if (!sellerRepository.existsById(sellerId)) {
-            throw new ResourceNotFoundException("Seller", sellerId.toString());
-        }
+        assertEditable(loadSeller(sellerId));
 
         // Upsert document of this type
         SellerDocument doc = documentRepository.findBySellerIdAndDocumentType(sellerId, request.getDocumentType())
@@ -119,8 +116,9 @@ public class SellerService {
 
     @Transactional
     public BankAccountResponse addBankAccount(UUID sellerId, BankAccountRequest request) {
-        if (!sellerRepository.existsById(sellerId)) {
-            throw new ResourceNotFoundException("Seller", sellerId.toString());
+        assertBankEditable(loadSeller(sellerId));
+        if (bankAccountRepository.findBySellerId(sellerId).isEmpty()) {
+            request.setIsPrimary(true); // first account is always primary
         }
 
         if (Boolean.TRUE.equals(request.getIsPrimary())) {
@@ -130,7 +128,7 @@ public class SellerService {
         SellerBankAccount bankAccount = SellerBankAccount.builder()
             .sellerId(sellerId)
             .accountHolder(request.getAccountHolder())
-            .accountNumberEncrypted(request.getAccountNumber()) // In prod: encrypt with AES-GCM
+            .accountNumberEncrypted(request.getAccountNumber().trim()) // encrypted at rest by BankNumberCrypto
             .ifscCode(request.getIfscCode())
             .bankName(request.getBankName())
             .isVerified(false)
@@ -150,8 +148,11 @@ public class SellerService {
 
     @Transactional
     public SellerProfileResponse submitForReview(UUID sellerId) {
-        Seller seller = sellerRepository.findById(sellerId)
-            .orElseThrow(() -> new ResourceNotFoundException("Seller", sellerId.toString()));
+        Seller seller = loadSeller(sellerId);
+        assertEditable(seller);
+        if (!hasBusinessDetails(seller)) {
+            throw new BusinessRuleException("Complete business details (name, type and PAN) before submitting", "BUSINESS_DETAILS_REQUIRED");
+        }
 
         List<SellerDocument> documents = documentRepository.findBySellerId(sellerId);
         if (documents.isEmpty()) {
@@ -165,6 +166,8 @@ public class SellerService {
 
         seller.setOnboardingStatus(OnboardingStatus.SUBMITTED);
         seller.setStatus(SellerStatus.UNDER_REVIEW);
+        seller.setSubmittedAt(Instant.now());
+        seller.setRejectionReason(null);
         seller = sellerRepository.save(seller);
 
         return toSellerProfileResponse(seller);
@@ -275,6 +278,127 @@ public class SellerService {
         return getStoreSettings(userId);
     }
 
+    // ─── Onboarding: save / resume ──────────────────────────────────────
+
+    @Transactional
+    public SellerProfileResponse updateBusinessDetails(UUID sellerId, UpdateBusinessDetailsRequest request) {
+        Seller seller = loadSeller(sellerId);
+        assertEditable(seller);
+        String gst = blankToNull(request.getGstNumber());
+        String pan = blankToNull(request.getPanNumber());
+        if (gst != null && !gst.equals(seller.getGstNumber()) && sellerRepository.existsByGstNumber(gst)) {
+            throw new BusinessRuleException("GST number is already registered by another seller", "GST_ALREADY_EXISTS");
+        }
+        if (pan != null && !pan.equals(seller.getPanNumber()) && sellerRepository.existsByPanNumber(pan)) {
+            throw new BusinessRuleException("PAN number is already registered by another seller", "PAN_ALREADY_EXISTS");
+        }
+        seller.setBusinessName(request.getBusinessName().trim());
+        seller.setBusinessType(request.getBusinessType());
+        seller.setGstNumber(gst);
+        seller.setPanNumber(pan);
+        return toSellerProfileResponse(sellerRepository.save(seller));
+    }
+
+    @Transactional(readOnly = true)
+    public OnboardingSummaryResponse getOnboardingSummary(UUID sellerId) {
+        Seller seller = loadSeller(sellerId);
+        List<DocumentResponse> docs = getDocuments(sellerId);
+        List<BankAccountResponse> banks = getBankAccounts(sellerId);
+        OnboardingSummaryResponse.Checklist checklist = OnboardingSummaryResponse.Checklist.builder()
+            .businessDetails(hasBusinessDetails(seller))
+            .documents(!docs.isEmpty())
+            .bankAccount(!banks.isEmpty())
+            .build();
+        SellerAccessState access = SellerAccessState.of(seller);
+        return OnboardingSummaryResponse.builder()
+            .seller(toSellerProfileResponse(seller))
+            .access(access)
+            .documents(docs)
+            .bankAccounts(banks)
+            .checklist(checklist)
+            .canSubmit(access.isOnboardingEditable() && checklist.isBusinessDetails()
+                && checklist.isDocuments() && checklist.isBankAccount())
+            .build();
+    }
+
+    @Transactional
+    public void deleteBankAccount(UUID sellerId, UUID bankAccountId) {
+        Seller seller = loadSeller(sellerId);
+        assertBankEditable(seller);
+        SellerBankAccount account = bankAccountRepository.findById(bankAccountId)
+            .filter(a -> a.getSellerId().equals(sellerId))
+            .orElseThrow(() -> new ResourceNotFoundException("Bank account", bankAccountId.toString()));
+        if (seller.getStatus() == SellerStatus.VERIFIED && bankAccountRepository.findBySellerId(sellerId).size() <= 1) {
+            throw new BusinessRuleException("Add another bank account before removing your only payout account", "BANK_ACCOUNT_REQUIRED");
+        }
+        bankAccountRepository.delete(account);
+        if (Boolean.TRUE.equals(account.getIsPrimary())) {
+            bankAccountRepository.findBySellerId(sellerId).stream().findFirst().ifPresent(next -> {
+                next.setIsPrimary(true);
+                bankAccountRepository.save(next);
+            });
+        }
+    }
+
+    @Transactional
+    public List<BankAccountResponse> setPrimaryBankAccount(UUID sellerId, UUID bankAccountId) {
+        assertBankEditable(loadSeller(sellerId));
+        SellerBankAccount target = bankAccountRepository.findById(bankAccountId)
+            .filter(a -> a.getSellerId().equals(sellerId))
+            .orElseThrow(() -> new ResourceNotFoundException("Bank account", bankAccountId.toString()));
+        List<SellerBankAccount> all = bankAccountRepository.findBySellerId(sellerId);
+        all.forEach(a -> a.setIsPrimary(a.getId().equals(target.getId())));
+        bankAccountRepository.saveAll(all);
+        return getBankAccounts(sellerId);
+    }
+
+    /** Changes the account password after verifying the current one, then signs out every session. */
+    @Transactional
+    public void changePassword(UUID userId, String currentPassword, String newPassword) {
+        User user = userRepository.findById(userId)
+            .orElseThrow(() -> new ResourceNotFoundException("User", userId.toString()));
+        if (user.getPasswordHash() == null || !passwordEncoder.matches(currentPassword, user.getPasswordHash())) {
+            throw new BusinessRuleException("Current password is incorrect", "INVALID_CURRENT_PASSWORD");
+        }
+        if (passwordEncoder.matches(newPassword, user.getPasswordHash())) {
+            throw new BusinessRuleException("New password must be different from the current one", "PASSWORD_UNCHANGED");
+        }
+        user.setPasswordHash(passwordEncoder.encode(newPassword));
+        userRepository.save(user);
+        refreshTokenRepository.revokeAllByUserId(userId);
+    }
+
+    /** Payout accounts may be managed before review and once verified; locked while under review or suspended. */
+    private static void assertBankEditable(Seller seller) {
+        SellerStatus s = seller.getStatus();
+        if (s == SellerStatus.UNDER_REVIEW || s == SellerStatus.SUSPENDED) {
+            throw new BusinessRuleException("Bank accounts can't be changed while the account is " + s, "BANK_ACCOUNTS_LOCKED");
+        }
+    }
+
+    private Seller loadSeller(UUID sellerId) {
+        return sellerRepository.findById(sellerId)
+            .orElseThrow(() -> new ResourceNotFoundException("Seller", sellerId.toString()));
+    }
+
+    private static void assertEditable(Seller seller) {
+        if (!SellerAccessState.isEditable(seller.getStatus())) {
+            throw new BusinessRuleException(
+                "Onboarding details can't be changed while the account is " + seller.getStatus(),
+                "ONBOARDING_LOCKED");
+        }
+    }
+
+    private static boolean hasBusinessDetails(Seller seller) {
+        return seller.getBusinessName() != null && !seller.getBusinessName().isBlank()
+            && seller.getBusinessType() != null
+            && seller.getPanNumber() != null && !seller.getPanNumber().isBlank();
+    }
+
+    private static String blankToNull(String v) {
+        return v == null || v.isBlank() ? null : v.trim().toUpperCase();
+    }
+
     // ─── Mapping helpers ────────────────────────────────────────────────
     public SellerProfileResponse toSellerProfileResponse(Seller seller) {
         User user = userRepository.findById(seller.getUserId()).orElse(null);
@@ -292,6 +416,9 @@ public class SellerService {
             .totalOrders(seller.getTotalOrders())
             .email(user != null ? user.getEmail() : null)
             .phone(user != null ? user.getPhone() : null)
+            .rejectionReason(seller.getRejectionReason())
+            .submittedAt(seller.getSubmittedAt())
+            .reviewedAt(seller.getReviewedAt())
             .build();
     }
 

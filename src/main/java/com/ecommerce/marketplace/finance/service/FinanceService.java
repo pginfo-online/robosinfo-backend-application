@@ -37,6 +37,12 @@ public class FinanceService {
     private final SellerSettlementRepository settlementRepository;
     private final OrderItemRepository orderItemRepository;
     private final ObjectMapper objectMapper;
+    private final com.ecommerce.marketplace.seller.repository.SellerRepository sellerRepository;
+
+    /** Statutory rates (not platform pricing): 18% GST on marketplace fees, 1% TDS under Sec 194-O. */
+    private static final java.math.BigDecimal GST_ON_FEES = new java.math.BigDecimal("0.18");
+    private static final java.math.BigDecimal TDS_RATE = new java.math.BigDecimal("0.01");
+    private static final java.math.BigDecimal BPS = new java.math.BigDecimal("10000");
 
     @Transactional
     public void postDoubleEntry(UUID debitAccountId, UUID creditAccountId, long amountPaisa,
@@ -124,7 +130,7 @@ public class FinanceService {
         long upcomingPayoutPaisa = 0;
         int pendingCount = 0;
 
-        LocalDate now = LocalDate.now();
+        LocalDate now = LocalDate.now(java.time.ZoneId.of("Asia/Kolkata"));
         LocalDate startOfMonth = now.withDayOfMonth(1);
 
         for (SellerSettlement s : settlements) {
@@ -133,7 +139,7 @@ public class FinanceService {
             totalTaxPaisa += s.getTaxOnCommissionPaisa() != null ? s.getTaxOnCommissionPaisa() : 0;
 
             if (s.getStatus() == SettlementStatus.PAID && s.getPaidAt() != null) {
-                LocalDate paidDate = s.getPaidAt().atZone(java.time.ZoneId.systemDefault()).toLocalDate();
+                LocalDate paidDate = s.getPaidAt().atZone(java.time.ZoneId.of("Asia/Kolkata")).toLocalDate();
                 if (!paidDate.isBefore(startOfMonth)) {
                     settledThisMonthPaisa += s.getNetAmountPaisa() != null ? s.getNetAmountPaisa() : 0;
                 }
@@ -143,7 +149,8 @@ public class FinanceService {
             }
         }
 
-        LocalDate nextPayoutDate = now.with(TemporalAdjusters.next(DayOfWeek.FRIDAY));
+        // No payout calendar exists in the backend, so no date is promised.
+        LocalDate nextPayoutDate = null;
 
         return FinanceOverviewResponse.builder()
             .grossSalesPaisa(grossSalesPaisa)
@@ -160,15 +167,20 @@ public class FinanceService {
     @Transactional(readOnly = true)
     public PageResponse<TransactionItemResponse> getSellerTransactions(UUID sellerId, Pageable pageable) {
         Page<OrderItem> orderItems = orderItemRepository.findBySellerIdOrderByCreatedAtDesc(sellerId, pageable);
+        int rateBps = sellerRepository.findById(sellerId)
+            .map(s -> s.getCommissionRateBps() != null ? s.getCommissionRateBps() : 0).orElse(0);
+        java.math.BigDecimal rate = java.math.BigDecimal.valueOf(rateBps).divide(BPS);
 
         List<TransactionItemResponse> items = orderItems.getContent().stream()
             .map(item -> {
-                long gross = item.getTotalPaisa() != null ? item.getTotalPaisa() : 0;
-                int referralPct = 10; // 10% standard commission
-                long commission = Math.round(gross * 0.10);
-                long fixedFee = 1000L; // Rs 10 fixed closing fee
-                long gstOnFee = Math.round((commission + fixedFee) * 0.18); // 18% GST on marketplace fees
-                long tds = Math.round(gross * 0.01); // 1% TDS under Sec 194-O
+                boolean cancelled = item.getStatus() == com.ecommerce.marketplace.order.model.OrderItemStatus.CANCELLED;
+                long gross = cancelled || item.getTotalPaisa() == null ? 0 : item.getTotalPaisa();
+                java.math.BigDecimal g = java.math.BigDecimal.valueOf(gross);
+                long commission = g.multiply(rate).setScale(0, java.math.RoundingMode.HALF_UP).longValueExact();
+                long fixedFee = 0L; // no fixed closing fee is configured on the platform
+                long gstOnFee = java.math.BigDecimal.valueOf(commission + fixedFee).multiply(GST_ON_FEES)
+                    .setScale(0, java.math.RoundingMode.HALF_UP).longValueExact();
+                long tds = g.multiply(TDS_RATE).setScale(0, java.math.RoundingMode.HALF_UP).longValueExact();
                 long netCredit = gross - (commission + fixedFee + gstOnFee + tds);
 
                 String productTitle = "Product";
@@ -184,7 +196,8 @@ public class FinanceService {
                     .orderNumber(orderNumber)
                     .productTitle(productTitle)
                     .grossAmountPaisa(gross)
-                    .referralFeePercent(referralPct)
+                    .commissionRateBps(rateBps)
+                    .estimated(true)
                     .commissionPaisa(commission)
                     .fixedFeePaisa(fixedFee)
                     .gstOnFeePaisa(gstOnFee)

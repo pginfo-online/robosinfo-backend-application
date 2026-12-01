@@ -27,6 +27,8 @@ public class CreateReturnRequest {
     @NotNull(message = "Return reason is required")
     private ReturnReason reason;
 
+    @jakarta.validation.constraints.Size(max = 500, message = "Notes must be at most 500 characters")
     private String customerNotes;
-    private List<String> photoUrls;
+    @jakarta.validation.constraints.Size(max = 5, message = "At most 5 photos")
+    private List<@jakarta.validation.constraints.Pattern(regexp = "^(https?://\\S{1,490}|/uploads/\\S{1,490})$", message = "Invalid photo URL") String> photoUrls;
 }

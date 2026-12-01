@@ -31,12 +31,14 @@ public class ProductVariant {
     @Column(nullable = false, unique = true, length = 100)
     private String sku;
 
+    @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.JSON)
     @Column(name = "variant_attributes", nullable = false, columnDefinition = "jsonb")
     private String variantAttributes;
 
     @Column(name = "weight_grams")
     private Integer weightGrams;
 
+    @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.JSON)
     @Column(name = "dimensions_cm", columnDefinition = "jsonb")
     private String dimensionsCm;
 

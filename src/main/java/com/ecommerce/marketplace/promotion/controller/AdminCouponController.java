@@ -40,10 +40,26 @@ public class AdminCouponController {
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 
+    @PutMapping("/{id}")
+    @Operation(summary = "Update an existing promotional coupon")
+    public ResponseEntity<ApiResponse<CouponResponse>> updateCoupon(
+            @PathVariable UUID id,
+            @Valid @RequestBody CreateCouponRequest request) {
+        CouponResponse response = promotionService.updateCoupon(id, request);
+        return ResponseEntity.ok(ApiResponse.success("Coupon updated successfully", response));
+    }
+
     @PatchMapping("/{id}/status")
     @Operation(summary = "Activate or deactivate a coupon")
     public ResponseEntity<ApiResponse<CouponResponse>> toggleStatus(@PathVariable UUID id, @RequestParam boolean active) {
         CouponResponse response = promotionService.toggleCouponStatus(id, active);
         return ResponseEntity.ok(ApiResponse.success("Coupon status updated", response));
+    }
+
+    @DeleteMapping("/{id}")
+    @Operation(summary = "Deactivate a coupon")
+    public ResponseEntity<ApiResponse<Void>> deleteCoupon(@PathVariable UUID id) {
+        promotionService.deleteCoupon(id);
+        return ResponseEntity.ok(ApiResponse.success("Coupon deactivated", null));
     }
 }

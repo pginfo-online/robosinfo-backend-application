@@ -37,6 +37,7 @@ public class ShipmentService {
     private final ShipmentItemRepository shipmentItemRepository;
     private final OrderRepository orderRepository;
     private final com.ecommerce.marketplace.notification.service.NotificationHub notificationHub;
+    private final com.ecommerce.marketplace.fulfilment.service.FulfilmentService fulfilmentService;
 
     @Transactional
     public List<ShipmentResponse> createShipmentsForOrder(Order order) {
@@ -101,116 +102,51 @@ public class ShipmentService {
             );
         }
 
+        String fromStatus = shipment.getStatus().name();
         shipment.setDeliveryPartnerId(deliveryPartnerId);
         shipment.setStatus(ShipmentStatus.ASSIGNED);
+        fulfilmentService.recordShipmentEvent(shipment, fromStatus, "PARTNER_ASSIGNED",
+            new com.ecommerce.marketplace.fulfilment.service.FulfilmentService.Actor(currentUserId(), com.ecommerce.marketplace.fulfilment.model.ActorRole.ADMIN), null);
         shipment = shipmentRepository.save(shipment);
 
         log.info("Assigned shipment {} (AWB: {}) to partner {}", shipmentId, shipment.getAwbNumber(), deliveryPartnerId);
         return toResponse(shipment);
     }
 
+    // Delivery-partner steps go through the shared transition policy (assigned partner only; OTP for delivery).
+    private static final java.util.function.Function<UUID, com.ecommerce.marketplace.fulfilment.service.FulfilmentService.Actor> PARTNER =
+        id -> new com.ecommerce.marketplace.fulfilment.service.FulfilmentService.Actor(id, com.ecommerce.marketplace.fulfilment.model.ActorRole.DELIVERY_PARTNER);
+
     @Transactional
     public ShipmentResponse pickupShipment(UUID partnerId, UUID shipmentId) {
-        Shipment shipment = getShipmentOrThrow(shipmentId);
-        validatePartnerOwnership(shipment, partnerId);
-
-        if (!shipment.getStatus().canTransitionTo(ShipmentStatus.PICKED_UP)) {
-            throw new BusinessRuleException(
-                "Cannot transition from " + shipment.getStatus() + " to PICKED_UP",
-                "INVALID_STATE_TRANSITION"
-            );
-        }
-
-        shipment.setStatus(ShipmentStatus.PICKED_UP);
-        shipment = shipmentRepository.save(shipment);
-        return toResponse(shipment);
+        return partnerStep(partnerId, shipmentId, com.ecommerce.marketplace.fulfilment.service.FulfilmentService.TransitionRequest
+            .to(com.ecommerce.marketplace.fulfilment.model.FulfilmentStatus.SHIPPED, null));
     }
 
     @Transactional
     public ShipmentResponse markOutForDelivery(UUID partnerId, UUID shipmentId) {
-        Shipment shipment = getShipmentOrThrow(shipmentId);
-        validatePartnerOwnership(shipment, partnerId);
-
-        if (!shipment.getStatus().canTransitionTo(ShipmentStatus.OUT_FOR_DELIVERY)) {
-            throw new BusinessRuleException(
-                "Cannot transition from " + shipment.getStatus() + " to OUT_FOR_DELIVERY",
-                "INVALID_STATE_TRANSITION"
-            );
-        }
-
-        // Generate 4-digit OTP for secure doorstep handshake
-        String otp = String.format("%04d", ThreadLocalRandom.current().nextInt(1000, 10000));
-        shipment.setDeliveryOtp(otp);
-        shipment.setOtpAttempts(0);
-        shipment.setStatus(ShipmentStatus.OUT_FOR_DELIVERY);
-        shipment = shipmentRepository.save(shipment);
-
-        log.info("Shipment {} is OUT_FOR_DELIVERY. Generated delivery OTP: {}", shipment.getAwbNumber(), otp);
-
-        final String awbNumber = shipment.getAwbNumber();
-        final UUID parentOrderId = shipment.getOrderId();
-
-        try {
-            orderRepository.findById(parentOrderId).ifPresent(order ->
-                notificationHub.dispatchOutForDelivery(order.getCustomerId(), null, awbNumber, otp)
-            );
-        } catch (Exception e) {
-            log.warn("Failed to dispatch delivery notification for shipment {}: {}", awbNumber, e.getMessage());
-        }
-
-        return toResponse(shipment);
+        return partnerStep(partnerId, shipmentId, com.ecommerce.marketplace.fulfilment.service.FulfilmentService.TransitionRequest
+            .to(com.ecommerce.marketplace.fulfilment.model.FulfilmentStatus.OUT_FOR_DELIVERY, null));
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = com.ecommerce.marketplace.fulfilment.service.FulfilmentService.OtpMismatchException.class)
     public ShipmentResponse verifyDeliveryOtp(UUID partnerId, UUID shipmentId, String otp) {
-        Shipment shipment = getShipmentOrThrow(shipmentId);
-        validatePartnerOwnership(shipment, partnerId);
-
-        if (shipment.getStatus() != ShipmentStatus.OUT_FOR_DELIVERY) {
-            throw new BusinessRuleException(
-                "Shipment must be OUT_FOR_DELIVERY to verify OTP, current status: " + shipment.getStatus(),
-                "INVALID_SHIPMENT_STATUS"
-            );
-        }
-
-        if (shipment.getOtpAttempts() >= shipment.getMaxOtpAttempts()) {
-            throw new BusinessRuleException(
-                "Maximum delivery OTP attempts exceeded. Contact support.",
-                "OTP_ATTEMPTS_EXCEEDED"
-            );
-        }
-
-        if (shipment.getDeliveryOtp() == null || !shipment.getDeliveryOtp().equals(otp.trim())) {
-            shipment.setOtpAttempts(shipment.getOtpAttempts() + 1);
-            shipmentRepository.save(shipment);
-            int remaining = shipment.getMaxOtpAttempts() - shipment.getOtpAttempts();
-            throw new BusinessRuleException(
-                "Invalid delivery OTP. Remaining attempts: " + remaining,
-                "INVALID_DELIVERY_OTP"
-            );
-        }
-
-        // OTP verified — complete delivery
-        shipment.setStatus(ShipmentStatus.DELIVERED);
-        shipment.setDeliveredAt(Instant.now());
-        shipment = shipmentRepository.save(shipment);
-        log.info("Shipment {} successfully DELIVERED via OTP handshake", shipment.getAwbNumber());
-
-        // Check if all shipments for the parent order are DELIVERED
-        checkAndCompleteOrder(shipment.getOrderId());
-
-        return toResponse(shipment);
+        return partnerStep(partnerId, shipmentId, new com.ecommerce.marketplace.fulfilment.service.FulfilmentService.TransitionRequest(
+            com.ecommerce.marketplace.fulfilment.model.FulfilmentStatus.DELIVERED, null, null, null, null, otp, null));
     }
 
     @Transactional
     public ShipmentResponse failDelivery(UUID partnerId, UUID shipmentId, String reason) {
+        return partnerStep(partnerId, shipmentId, com.ecommerce.marketplace.fulfilment.service.FulfilmentService.TransitionRequest
+            .to(com.ecommerce.marketplace.fulfilment.model.FulfilmentStatus.FAILED, reason));
+    }
+
+    private ShipmentResponse partnerStep(UUID partnerId, UUID shipmentId,
+                                         com.ecommerce.marketplace.fulfilment.service.FulfilmentService.TransitionRequest req) {
         Shipment shipment = getShipmentOrThrow(shipmentId);
         validatePartnerOwnership(shipment, partnerId);
-
-        shipment.setStatus(ShipmentStatus.FAILED);
-        shipment.setFailedReason(reason);
-        shipment = shipmentRepository.save(shipment);
-        return toResponse(shipment);
+        fulfilmentService.transitionShipmentAs(PARTNER.apply(partnerId), shipmentId, req, false);
+        return toResponse(getShipmentOrThrow(shipmentId));
     }
 
     @Transactional(readOnly = true)
@@ -238,23 +174,9 @@ public class ShipmentService {
         return new PageResponse<>(data, page.getTotalElements(), null, page.hasNext());
     }
 
-    private void checkAndCompleteOrder(UUID orderId) {
-        List<Shipment> orderShipments = shipmentRepository.findByOrderId(orderId);
-        boolean allDelivered = !orderShipments.isEmpty() &&
-            orderShipments.stream().allMatch(s -> s.getStatus() == ShipmentStatus.DELIVERED);
-
-        if (allDelivered) {
-            orderRepository.findById(orderId).ifPresent(order -> {
-                if (order.getStatus() == OrderStatus.PROCESSING) {
-                    order.setStatus(OrderStatus.SHIPPED);
-                }
-                if (order.getStatus().canTransitionTo(OrderStatus.DELIVERED)) {
-                    order.setStatus(OrderStatus.DELIVERED);
-                    orderRepository.save(order);
-                    log.info("All shipments delivered. Order {} advanced to DELIVERED", order.getOrderNumber());
-                }
-            });
-        }
+    private static UUID currentUserId() {
+        var auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+        return auth != null && auth.getPrincipal() instanceof com.ecommerce.marketplace.identity.security.UserPrincipal up ? up.getId() : null;
     }
 
     private Shipment getShipmentOrThrow(UUID shipmentId) {

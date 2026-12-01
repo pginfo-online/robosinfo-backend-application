@@ -30,6 +30,7 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -53,12 +54,61 @@ public class OrderService {
     private final ObjectMapper objectMapper;
     private final com.ecommerce.marketplace.promotion.service.PromotionService promotionService;
     private final com.ecommerce.marketplace.notification.service.NotificationHub notificationHub;
+    private final com.ecommerce.marketplace.inventory.repository.InventoryRepository inventoryRepository;
+    private final com.ecommerce.marketplace.warehouse.repository.WarehouseRepository warehouseRepository;
+    private final com.ecommerce.marketplace.warehouse.repository.PicklistItemRepository picklistItemRepository;
+    private final com.ecommerce.marketplace.wms.service.WarehouseShipmentService warehouseShipmentService;
+    private final com.ecommerce.marketplace.fulfilment.service.FulfilmentService fulfilmentService;
+    private final com.ecommerce.marketplace.fulfilment.service.StatusTransitionPolicy transitionPolicy;
+
+    /** Tax (18% GST on subtotal - discount), shipping (free from Rs. 500) and total, in paisa. Single source for checkout. */
+    static long[] computeTotals(long subtotal, long discount) {
+        long taxableAmount = Math.max(0, subtotal - discount);
+        long tax = (long) (taxableAmount * 0.18);
+        long shipping = subtotal >= 50000L ? 0L : 4900L;
+        return new long[]{tax, shipping, taxableAmount + tax + shipping};
+    }
+
+    /**
+     * Server-calculated checkout summary for the caller's own cart; the coupon is checked but not consumed.
+     * Deliberately not @Transactional: an invalid coupon throws inside PromotionService's transaction, and sharing one
+     * outer transaction would mark it rollback-only and turn a "coupon not valid" answer into a 500.
+     */
+    public com.ecommerce.marketplace.order.dto.CheckoutPreviewResponse previewCheckout(UUID customerId, String couponCode) {
+        CartResponse cart = cartService.getCartDetails(customerId);
+        if (cart.getItems() == null || cart.getItems().isEmpty()) {
+            throw new BusinessRuleException("Your cart is empty", "CART_EMPTY");
+        }
+        long subtotal = cart.getSubtotalPaisa();
+        long discount = 0;
+        String couponMessage = null;
+        String applied = null;
+        if (couponCode != null && !couponCode.isBlank()) {
+            try {
+                discount = promotionService.validateAndCalculateDiscount(couponCode.trim(), customerId, subtotal);
+                applied = couponCode.trim().toUpperCase();
+            } catch (BusinessRuleException | ResourceNotFoundException e) {
+                couponMessage = e.getMessage();
+            }
+        }
+        long[] t = computeTotals(subtotal, discount);
+        boolean purchasable = cart.getItems().stream()
+            .allMatch(i -> Boolean.TRUE.equals(i.getInStock()) && i.getAvailableQty() != null && i.getQty() <= i.getAvailableQty());
+        return com.ecommerce.marketplace.order.dto.CheckoutPreviewResponse.builder()
+            .items(cart.getItems()).itemCount(cart.getItemCount())
+            .subtotalPaisa(subtotal).discountPaisa(discount).taxPaisa(t[0]).shippingPaisa(t[1]).totalPaisa(t[2])
+            .couponCode(applied).couponMessage(couponMessage).purchasable(purchasable)
+            .build();
+    }
 
     @Transactional
     public OrderResponse createOrderFromCart(UUID customerId, CreateOrderRequest request) {
         // Idempotency check
         var existingOrder = orderRepository.findByIdempotencyKey(request.getIdempotencyKey());
         if (existingOrder.isPresent()) {
+            if (!existingOrder.get().getCustomerId().equals(customerId)) {
+                throw new BusinessRuleException("Idempotency key already used", "IDEMPOTENCY_CONFLICT");
+            }
             return toOrderResponse(existingOrder.get());
         }
 
@@ -107,10 +157,10 @@ public class OrderService {
         if (request.getCouponCode() != null && !request.getCouponCode().isBlank()) {
             discount = promotionService.validateAndCalculateDiscount(request.getCouponCode(), customerId, subtotal);
         }
-        long taxableAmount = Math.max(0, subtotal - discount);
-        long tax = (long) (taxableAmount * 0.18); // 18% GST standard
-        long shipping = subtotal >= 50000L ? 0L : 4900L; // Free shipping above Rs. 500
-        long total = taxableAmount + tax + shipping;
+        long[] t = computeTotals(subtotal, discount);
+        long tax = t[0];
+        long shipping = t[1];
+        long total = t[2];
 
         String orderNumber = generateOrderNumber();
 
@@ -151,6 +201,10 @@ public class OrderService {
                 .totalPaisa(item.getSubtotalPaisa() + (long)(item.getSubtotalPaisa() * 0.18))
                 .status(OrderItemStatus.CREATED)
                 .reservationId(res.getReservationId())
+                // stock held in a real warehouse is picked/packed/shipped by that warehouse's staff
+                .fulfillmentWarehouseId(res.getInventoryId() == null ? null : inventoryRepository.findById(res.getInventoryId())
+                    .map(com.ecommerce.marketplace.inventory.model.Inventory::getWarehouseId)
+                    .filter(warehouseRepository::existsById).orElse(null))
                 .build();
 
             order.getItems().add(orderItem);
@@ -204,6 +258,27 @@ public class OrderService {
 
     @Transactional
     public OrderResponse updateOrderStatus(UUID orderId, OrderStatus nextStatus) {
+        return updateOrderStatus(orderId, nextStatus, com.ecommerce.marketplace.fulfilment.service.FulfilmentService.Actor.SYSTEM, null);
+    }
+
+    /**
+     * Admin override (reason required). Fulfilment statuses cascade to items and shipments through the transition
+     * policy; payment-side statuses (PAID, REFUNDED) keep the payment flow's handling.
+     */
+    @Transactional
+    public OrderResponse adminUpdateOrderStatus(UUID adminId, UUID orderId, OrderStatus nextStatus, String reason) {
+        if (reason == null || reason.isBlank() || reason.trim().length() < 3) {
+            throw new com.ecommerce.marketplace.common.exception.RequestValidationException("Give a reason (at least 3 characters)", "REASON_REQUIRED");
+        }
+        if (nextStatus == OrderStatus.CANCELLED || nextStatus == OrderStatus.PROCESSING
+            || nextStatus == OrderStatus.SHIPPED || nextStatus == OrderStatus.DELIVERED) {
+            return toOrderResponse(fulfilmentService.adminOverrideOrder(adminId, orderId, nextStatus, reason.trim()));
+        }
+        return updateOrderStatus(orderId, nextStatus, new com.ecommerce.marketplace.fulfilment.service.FulfilmentService.Actor(adminId, com.ecommerce.marketplace.fulfilment.model.ActorRole.ADMIN), reason.trim());
+    }
+
+    @Transactional
+    public OrderResponse updateOrderStatus(UUID orderId, OrderStatus nextStatus, com.ecommerce.marketplace.fulfilment.service.FulfilmentService.Actor actor, String reason) {
         Order order = orderRepository.findById(orderId)
             .orElseThrow(() -> new ResourceNotFoundException("Order", orderId.toString()));
 
@@ -221,21 +296,21 @@ public class OrderService {
             releaseOrderInventory(order);
         }
 
+        OrderStatus previous = order.getStatus();
         order.setStatus(nextStatus);
-        order = orderRepository.save(order);
+        order = orderRepository.saveAndFlush(order);
+        fulfilmentService.recordOrder(order.getId(), previous, nextStatus, actor, reason);
+        if (nextStatus == OrderStatus.PAID) {
+            // payment succeeded: warehouse-fulfilled items get their shipments now (idempotent)
+            warehouseShipmentService.createForOrder(order.getId());
+        }
         return toOrderResponse(order);
     }
 
     @Transactional
     public OrderResponse cancelOrder(UUID customerId, UUID orderId, String reason) {
-        Order order = orderRepository.findById(orderId)
-            .orElseThrow(() -> new ResourceNotFoundException("Order", orderId.toString()));
-
-        if (!order.getCustomerId().equals(customerId)) {
-            throw new ResourceNotFoundException("Order", orderId.toString());
-        }
-
-        return updateOrderStatus(orderId, OrderStatus.CANCELLED);
+        // allowed until anything ships; a paid order is refunded in full (see FulfilmentService#customerCancel)
+        return toOrderResponse(fulfilmentService.customerCancel(customerId, orderId, reason));
     }
 
     private void confirmOrderInventory(Order order) {
@@ -321,25 +396,12 @@ public class OrderService {
 
     @Transactional(readOnly = true)
     public PageResponse<SellerOrderResponse> getSellerOrders(
-            UUID sellerId, OrderItemStatus status, String search, Pageable pageable) {
+            UUID sellerId, OrderItemStatus status, String search, Instant from, Instant to, Pageable pageable) {
 
-        Page<OrderItem> page;
-        if (status != null) {
-            page = orderItemRepository.findBySellerIdAndStatus(sellerId, status, pageable);
-        } else {
-            page = orderItemRepository.findBySellerIdOrderByCreatedAtDesc(sellerId, pageable);
-        }
-
+        String q = search == null || search.isBlank() ? null : search.trim();
+        Page<OrderItem> page = orderItemRepository.searchSellerItems(sellerId, status, q, from, to, pageable);
         List<SellerOrderResponse> list = page.getContent().stream()
             .map(this::toSellerOrderResponse)
-            .filter(o -> {
-                if (search == null || search.isBlank()) return true;
-                String q = search.toLowerCase().trim();
-                return (o.getOrderNumber() != null && o.getOrderNumber().toLowerCase().contains(q))
-                    || (o.getProductTitle() != null && o.getProductTitle().toLowerCase().contains(q))
-                    || (o.getSku() != null && o.getSku().toLowerCase().contains(q))
-                    || (o.getCustomerName() != null && o.getCustomerName().toLowerCase().contains(q));
-            })
             .collect(Collectors.toList());
 
         return new PageResponse<>(list, page.getTotalElements(), null, page.hasNext());
@@ -350,52 +412,25 @@ public class OrderService {
         OrderItem item = orderItemRepository.findById(orderItemId)
             .orElseThrow(() -> new ResourceNotFoundException("OrderItem", orderItemId.toString()));
         if (!item.getSellerId().equals(sellerId)) {
-            throw new BusinessRuleException("Access denied to order item", "ACCESS_DENIED");
+            throw new ResourceNotFoundException("Order item", orderItemId.toString());
         }
         return toSellerOrderResponse(item);
     }
 
     @Transactional
     public SellerOrderResponse packOrderItem(UUID sellerId, UUID orderItemId) {
-        OrderItem item = orderItemRepository.findById(orderItemId)
-            .orElseThrow(() -> new ResourceNotFoundException("OrderItem", orderItemId.toString()));
-        if (!item.getSellerId().equals(sellerId)) {
-            throw new BusinessRuleException("Access denied to order item", "ACCESS_DENIED");
-        }
-        item.setStatus(OrderItemStatus.PROCESSING);
-        item = orderItemRepository.save(item);
-
-        Order order = item.getOrder();
-        if (order != null && order.getStatus() == OrderStatus.PAID) {
-            order.setStatus(OrderStatus.PROCESSING);
-            orderRepository.save(order);
-        }
-        return toSellerOrderResponse(item);
+        OrderItem item = sellerItem(sellerId, orderItemId);
+        fulfilmentService.transitionItemAs(sellerActor(), orderItemId, com.ecommerce.marketplace.fulfilment.service.FulfilmentService.TransitionRequest.to(com.ecommerce.marketplace.fulfilment.model.FulfilmentStatus.PACKED, null));
+        return toSellerOrderResponse(orderItemRepository.findById(item.getId()).orElseThrow());
     }
 
     @Transactional
     public SellerOrderResponse shipOrderItem(UUID sellerId, UUID orderItemId, ShipOrderRequest request) {
-        OrderItem item = orderItemRepository.findById(orderItemId)
-            .orElseThrow(() -> new ResourceNotFoundException("OrderItem", orderItemId.toString()));
-        if (!item.getSellerId().equals(sellerId)) {
-            throw new BusinessRuleException("Access denied to order item", "ACCESS_DENIED");
-        }
-        item.setStatus(OrderItemStatus.SHIPPED);
-        item = orderItemRepository.save(item);
-
-        Order order = item.getOrder();
-        if (order != null) {
-            boolean allShipped = order.getItems().stream()
-                .allMatch(i -> i.getStatus() == OrderItemStatus.SHIPPED || i.getStatus() == OrderItemStatus.DELIVERED || i.getStatus() == OrderItemStatus.CANCELLED);
-            if (allShipped && order.getStatus().canTransitionTo(OrderStatus.SHIPPED)) {
-                order.setStatus(OrderStatus.SHIPPED);
-                orderRepository.save(order);
-            }
-        }
-        SellerOrderResponse resp = toSellerOrderResponse(item);
-        resp.setCarrierName(request.getCarrierName());
-        resp.setTrackingNumber(request.getTrackingNumber());
-        return resp;
+        OrderItem item = sellerItem(sellerId, orderItemId);
+        fulfilmentService.transitionItemAs(sellerActor(), orderItemId, new com.ecommerce.marketplace.fulfilment.service.FulfilmentService.TransitionRequest(
+            com.ecommerce.marketplace.fulfilment.model.FulfilmentStatus.SHIPPED, null, request.getCarrierName(), request.getTrackingNumber(),
+            request.getTrackingUrl() == null || request.getTrackingUrl().isBlank() ? null : request.getTrackingUrl().trim(), null, null));
+        return toSellerOrderResponse(orderItemRepository.findById(item.getId()).orElseThrow());
     }
 
     @Transactional
@@ -403,19 +438,55 @@ public class OrderService {
         OrderItem item = orderItemRepository.findById(orderItemId)
             .orElseThrow(() -> new ResourceNotFoundException("OrderItem", orderItemId.toString()));
         if (!item.getSellerId().equals(sellerId)) {
-            throw new BusinessRuleException("Access denied to order item", "ACCESS_DENIED");
+            throw new ResourceNotFoundException("Order item", orderItemId.toString());
         }
-        item.setStatus(OrderItemStatus.CANCELLED);
-        if (item.getReservationId() != null) {
-            reservationRepository.findById(item.getReservationId()).ifPresent(res -> {
-                inventoryService.releaseReservation(res.getReservationKey());
-            });
+        if (inFulfilment(item)) {
+            throw new BusinessRuleException("The warehouse has already started picking this item", "ALREADY_IN_FULFILMENT");
         }
-        item = orderItemRepository.save(item);
-        return toSellerOrderResponse(item);
+        fulfilmentService.transitionItemAs(sellerActor(), orderItemId, com.ecommerce.marketplace.fulfilment.service.FulfilmentService.TransitionRequest.to(com.ecommerce.marketplace.fulfilment.model.FulfilmentStatus.CANCELLED, reason));
+        return toSellerOrderResponse(orderItemRepository.findById(item.getId()).orElseThrow());
+    }
+
+    /** The seller's own item, warehouse-fulfilled items excluded (404 / 409 FULFILLED_BY_WAREHOUSE). */
+    private OrderItem sellerItem(UUID sellerId, UUID orderItemId) {
+        OrderItem item = orderItemRepository.findById(orderItemId)
+            .orElseThrow(() -> new ResourceNotFoundException("OrderItem", orderItemId.toString()));
+        if (!item.getSellerId().equals(sellerId)) {
+            throw new ResourceNotFoundException("Order item", orderItemId.toString());
+        }
+        if (item.getFulfillmentWarehouseId() != null) {
+            throw new BusinessRuleException("This item is fulfilled by the marketplace warehouse", "FULFILLED_BY_WAREHOUSE");
+        }
+        return item;
+    }
+
+    private static com.ecommerce.marketplace.fulfilment.service.FulfilmentService.Actor sellerActor() {
+        return new com.ecommerce.marketplace.fulfilment.service.FulfilmentService.Actor(com.ecommerce.marketplace.fulfilment.service.FulfilmentService.currentUserId(), com.ecommerce.marketplace.fulfilment.model.ActorRole.SELLER);
+    }
+
+
+    /** Warehouse-fulfilled item already on a live pick list. */
+    private boolean inFulfilment(OrderItem item) {
+        return item.getFulfillmentWarehouseId() != null && item.getId() != null
+            && picklistItemRepository.existsByOrderItemIdAndPicklist_StatusNot(item.getId(), com.ecommerce.marketplace.warehouse.model.PicklistStatus.CANCELLED);
+    }
+
+    private List<String> allowedActions(OrderItem item, boolean inFulfilment) {
+        List<String> actions = new java.util.ArrayList<>();
+        Order order = item.getOrder();
+        boolean paid = order != null && (order.getStatus() == OrderStatus.PAID || order.getStatus() == OrderStatus.PROCESSING);
+        boolean byWarehouse = item.getFulfillmentWarehouseId() != null;
+        // same rule book as the transition endpoints
+        var next = transitionPolicy.allowed(com.ecommerce.marketplace.fulfilment.model.ActorRole.SELLER, fulfilmentService.typeOf(item), fulfilmentService.statusOf(item))
+            .stream().map(com.ecommerce.marketplace.fulfilment.service.StatusTransitionPolicy.Allowed::to).toList();
+        if (!byWarehouse && paid && next.contains(com.ecommerce.marketplace.fulfilment.model.FulfilmentStatus.PACKED)) actions.add("PACK");
+        if (!byWarehouse && next.contains(com.ecommerce.marketplace.fulfilment.model.FulfilmentStatus.SHIPPED)) actions.add("SHIP");
+        if (!inFulfilment && next.contains(com.ecommerce.marketplace.fulfilment.model.FulfilmentStatus.CANCELLED)) actions.add("CANCEL");
+        return actions;
     }
 
     public SellerOrderResponse toSellerOrderResponse(OrderItem item) {
+        boolean fulfilling = inFulfilment(item);
         Order order = item.getOrder();
         String customerName = "Customer";
         String customerPhone = "";
@@ -466,6 +537,16 @@ public class OrderService {
             .totalPaisa(item.getTotalPaisa())
             .taxPaisa(item.getTaxPaisa())
             .status(item.getStatus())
+            .carrierName(item.getCarrierName())
+            .trackingNumber(item.getTrackingNumber())
+            .trackingUrl(item.getTrackingUrl())
+            .packedAt(item.getPackedAt())
+            .shippedAt(item.getShippedAt())
+            .cancelledAt(item.getCancelledAt())
+            .cancelReason(item.getCancelReason())
+            .allowedActions(allowedActions(item, fulfilling))
+            .inWarehouseFulfilment(fulfilling)
+            .fulfilledByWarehouse(item.getFulfillmentWarehouseId() != null)
             .orderStatus(order != null ? order.getStatus().name() : "UNKNOWN")
             .createdAt(item.getCreatedAt() != null ? item.getCreatedAt() : (order != null ? order.getCreatedAt() : null))
             .build();

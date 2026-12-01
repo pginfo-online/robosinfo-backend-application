@@ -165,4 +165,57 @@ class ReturnServiceTest {
 
         assertTrue(ex.getMessage().contains("Return window"));
     }
+
+    // ─── Seller ownership + state rules for approve/reject ───────────────────
+
+    private com.ecommerce.marketplace.returns.model.ReturnRequest returnOwnedBy(UUID sellerId,
+            com.ecommerce.marketplace.returns.model.ReturnStatus status) {
+        com.ecommerce.marketplace.returns.model.ReturnRequest r = new com.ecommerce.marketplace.returns.model.ReturnRequest();
+        r.setId(UUID.randomUUID());
+        r.setSellerId(sellerId);
+        r.setStatus(status);
+        r.setReturnNumber("RET-T");
+        return r;
+    }
+
+    @org.junit.jupiter.api.Test
+    void sellerCannotApproveAnotherSellersReturn() {
+        UUID owner = UUID.randomUUID();
+        var ret = returnOwnedBy(owner, com.ecommerce.marketplace.returns.model.ReturnStatus.REQUESTED);
+        org.mockito.Mockito.when(returnRequestRepository.findById(ret.getId())).thenReturn(java.util.Optional.of(ret));
+
+        org.junit.jupiter.api.Assertions.assertThrows(
+            com.ecommerce.marketplace.common.exception.ResourceNotFoundException.class,
+            () -> returnService.approveReturn(UUID.randomUUID(), UUID.randomUUID(), ret.getId()));
+        org.junit.jupiter.api.Assertions.assertThrows(
+            com.ecommerce.marketplace.common.exception.ResourceNotFoundException.class,
+            () -> returnService.rejectReturn(UUID.randomUUID(), UUID.randomUUID(), ret.getId(), "no"));
+        org.mockito.Mockito.verify(returnRequestRepository, org.mockito.Mockito.never()).save(org.mockito.ArgumentMatchers.any());
+    }
+
+    @org.junit.jupiter.api.Test
+    void owningSellerCanApproveRequestedReturnOnly() {
+        UUID owner = UUID.randomUUID();
+        var ret = returnOwnedBy(owner, com.ecommerce.marketplace.returns.model.ReturnStatus.REQUESTED);
+        org.mockito.Mockito.when(returnRequestRepository.findById(ret.getId())).thenReturn(java.util.Optional.of(ret));
+        org.mockito.Mockito.when(returnRequestRepository.save(org.mockito.ArgumentMatchers.any())).thenAnswer(a -> a.getArgument(0));
+
+        var res = returnService.approveReturn(UUID.randomUUID(), owner, ret.getId());
+        org.junit.jupiter.api.Assertions.assertEquals(com.ecommerce.marketplace.returns.model.ReturnStatus.APPROVED, res.getStatus());
+
+        // already APPROVED -> second decision rejected
+        org.junit.jupiter.api.Assertions.assertThrows(
+            com.ecommerce.marketplace.common.exception.BusinessRuleException.class,
+            () -> returnService.rejectReturn(UUID.randomUUID(), owner, ret.getId(), "late"));
+    }
+
+    @org.junit.jupiter.api.Test
+    void adminScopeNullCanDecideAnySellersReturn() {
+        var ret = returnOwnedBy(UUID.randomUUID(), com.ecommerce.marketplace.returns.model.ReturnStatus.REQUESTED);
+        org.mockito.Mockito.when(returnRequestRepository.findById(ret.getId())).thenReturn(java.util.Optional.of(ret));
+        org.mockito.Mockito.when(returnRequestRepository.save(org.mockito.ArgumentMatchers.any())).thenAnswer(a -> a.getArgument(0));
+
+        var res = returnService.rejectReturn(UUID.randomUUID(), null, ret.getId(), "policy");
+        org.junit.jupiter.api.Assertions.assertEquals(com.ecommerce.marketplace.returns.model.ReturnStatus.REJECTED, res.getStatus());
+    }
 }

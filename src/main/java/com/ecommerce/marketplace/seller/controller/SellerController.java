@@ -23,6 +23,7 @@ import java.util.List;
 public class SellerController {
 
     private final SellerService sellerService;
+    private final com.ecommerce.marketplace.seller.security.CurrentSellerService currentSellerService;
 
     // ─── Registration ────────────────────────────────────────────────────
 
@@ -137,5 +138,56 @@ public class SellerController {
         SellerProfileResponse seller = sellerService.getSellerByUserId(principal.getId());
         SellerProfileResponse response = sellerService.submitForReview(seller.getId());
         return ResponseEntity.ok(ApiResponse.success("Application submitted for review", response));
+    }
+
+    // ─── Onboarding save / resume ─────────────────────────────────────────
+
+    @GetMapping("/me/onboarding")
+    @PreAuthorize("hasRole('SELLER')")
+    @Operation(summary = "Onboarding summary: profile, documents, bank accounts, checklist and gating state")
+    public ResponseEntity<ApiResponse<com.ecommerce.marketplace.seller.dto.OnboardingSummaryResponse>> getOnboarding(
+            @AuthenticationPrincipal UserPrincipal principal) {
+        return ResponseEntity.ok(ApiResponse.success(
+            sellerService.getOnboardingSummary(currentSellerService.requireId(principal))));
+    }
+
+    @PutMapping("/me/business")
+    @PreAuthorize("hasRole('SELLER')")
+    @Operation(summary = "Save business details (only while REGISTERED or REJECTED)")
+    public ResponseEntity<ApiResponse<SellerProfileResponse>> updateBusinessDetails(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @Valid @RequestBody com.ecommerce.marketplace.seller.dto.UpdateBusinessDetailsRequest request) {
+        return ResponseEntity.ok(ApiResponse.success("Business details saved",
+            sellerService.updateBusinessDetails(currentSellerService.requireId(principal), request)));
+    }
+
+    @PostMapping("/me/bank-accounts/{id}/primary")
+    @PreAuthorize("hasRole('SELLER')")
+    @Operation(summary = "Make a bank account the primary payout account")
+    public ResponseEntity<ApiResponse<java.util.List<com.ecommerce.marketplace.seller.dto.BankAccountResponse>>> setPrimaryBank(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable java.util.UUID id) {
+        return ResponseEntity.ok(ApiResponse.success("Primary bank account updated",
+            sellerService.setPrimaryBankAccount(currentSellerService.requireId(principal), id)));
+    }
+
+    @PostMapping("/me/password")
+    @PreAuthorize("hasRole('SELLER')")
+    @Operation(summary = "Change password (signs out all sessions)")
+    public ResponseEntity<ApiResponse<Void>> changePassword(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @Valid @RequestBody com.ecommerce.marketplace.seller.dto.ChangePasswordRequest request) {
+        sellerService.changePassword(principal.getId(), request.getCurrentPassword(), request.getNewPassword());
+        return ResponseEntity.ok(ApiResponse.success("Password changed. Please sign in again.", null));
+    }
+
+    @DeleteMapping("/me/bank-accounts/{id}")
+    @PreAuthorize("hasRole('SELLER')")
+    @Operation(summary = "Remove a bank account (only while REGISTERED or REJECTED)")
+    public ResponseEntity<ApiResponse<Void>> deleteBankAccount(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable java.util.UUID id) {
+        sellerService.deleteBankAccount(currentSellerService.requireId(principal), id);
+        return ResponseEntity.ok(ApiResponse.success("Bank account removed", null));
     }
 }

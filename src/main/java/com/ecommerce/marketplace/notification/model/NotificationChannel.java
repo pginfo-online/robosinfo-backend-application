@@ -4,5 +4,6 @@ public enum NotificationChannel {
     PUSH,
     EMAIL,
     SMS,
-    WHATSAPP
+    WHATSAPP,
+    IN_APP
 }

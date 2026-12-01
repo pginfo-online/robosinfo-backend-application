@@ -26,7 +26,10 @@ public class CreateReviewRequest {
     @Max(value = 5, message = "Rating cannot exceed 5")
     private Integer rating;
 
+    @jakarta.validation.constraints.Size(max = 100, message = "Title must be at most 100 characters")
     private String title;
+    @jakarta.validation.constraints.Size(max = 2000, message = "Review must be at most 2000 characters")
     private String comment;
-    private List<String> photoUrls;
+    @jakarta.validation.constraints.Size(max = 5, message = "At most 5 photos")
+    private List<@jakarta.validation.constraints.Pattern(regexp = "^(https?://\\S{1,490}|/uploads/\\S{1,490})$", message = "Invalid photo URL") String> photoUrls;
 }

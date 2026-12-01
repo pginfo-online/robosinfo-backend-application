@@ -48,6 +48,29 @@ public class WarehouseController {
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 
+    @GetMapping("/all")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN')")
+    @Operation(summary = "Get all warehouse facilities including inactive ones")
+    public ResponseEntity<ApiResponse<List<WarehouseResponse>>> getAllWarehouses() {
+        return ResponseEntity.ok(ApiResponse.success(warehouseService.getAllWarehouses()));
+    }
+
+    @PutMapping("/{id}")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN')")
+    @Operation(summary = "Update a warehouse facility")
+    public ResponseEntity<ApiResponse<WarehouseResponse>> updateWarehouse(
+            @PathVariable UUID id,
+            @Valid @RequestBody CreateWarehouseRequest request) {
+        return ResponseEntity.ok(ApiResponse.success("Warehouse updated", warehouseService.updateWarehouse(id, request)));
+    }
+
+    @PatchMapping("/{id}/toggle-active")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN')")
+    @Operation(summary = "Toggle warehouse active/inactive status")
+    public ResponseEntity<ApiResponse<WarehouseResponse>> toggleWarehouseActive(@PathVariable UUID id) {
+        return ResponseEntity.ok(ApiResponse.success("Warehouse status toggled", warehouseService.toggleWarehouseActive(id)));
+    }
+
     @GetMapping("/{id}")
     @Operation(summary = "Get warehouse facility details by ID")
     public ResponseEntity<ApiResponse<WarehouseResponse>> getWarehouse(@PathVariable UUID id) {
@@ -57,7 +80,7 @@ public class WarehouseController {
 
     // ── Inbound GRN ──────────────────────────────────────────────
     @PostMapping("/grn")
-    @PreAuthorize("hasAnyRole('WAREHOUSE_STAFF', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN')")
     @Operation(summary = "Inward inventory from seller consignments (Create GRN)")
     public ResponseEntity<ApiResponse<GrnResponse>> createGrn(
             @AuthenticationPrincipal UserPrincipal principal,
@@ -67,7 +90,7 @@ public class WarehouseController {
     }
 
     @GetMapping("/grn/{id}")
-    @PreAuthorize("hasAnyRole('WAREHOUSE_STAFF', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN')")
     @Operation(summary = "Get GRN details with quality inspection results")
     public ResponseEntity<ApiResponse<GrnResponse>> getGrn(@PathVariable UUID id) {
         GrnResponse response = inboundService.getGrnById(id);
@@ -75,7 +98,7 @@ public class WarehouseController {
     }
 
     @PostMapping("/grn/{id}/complete")
-    @PreAuthorize("hasAnyRole('WAREHOUSE_STAFF', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN')")
     @Operation(summary = "Complete GRN quality check and inward passed items into warehouse inventory ledger")
     public ResponseEntity<ApiResponse<GrnResponse>> completeGrn(@PathVariable UUID id) {
         GrnResponse response = inboundService.completeGrn(id);
@@ -83,7 +106,7 @@ public class WarehouseController {
     }
 
     @GetMapping("/{id}/grns")
-    @PreAuthorize("hasAnyRole('WAREHOUSE_STAFF', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN')")
     @Operation(summary = "List GRNs for a warehouse")
     public ResponseEntity<ApiResponse<PageResponse<GrnResponse>>> getWarehouseGrns(
             @PathVariable UUID id,
@@ -95,7 +118,7 @@ public class WarehouseController {
 
     // ── Outbound Pick-Pack-Ship ──────────────────────────────────
     @PostMapping("/picklists/generate")
-    @PreAuthorize("hasAnyRole('WAREHOUSE_STAFF', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN')")
     @Operation(summary = "Generate picklist for pending order shipments")
     public ResponseEntity<ApiResponse<PicklistResponse>> generatePicklist(@Valid @RequestBody GeneratePicklistRequest request) {
         PicklistResponse response = outboundService.generatePicklist(request);
@@ -103,7 +126,7 @@ public class WarehouseController {
     }
 
     @PostMapping("/picklists/scan")
-    @PreAuthorize("hasAnyRole('WAREHOUSE_STAFF', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN')")
     @Operation(summary = "Scan item barcode or SKU during picking to verify picklist item")
     public ResponseEntity<ApiResponse<PicklistItemResponse>> scanItem(@Valid @RequestBody ScanItemRequest request) {
         PicklistItemResponse response = outboundService.scanItem(request);
@@ -111,7 +134,7 @@ public class WarehouseController {
     }
 
     @PostMapping("/packing")
-    @PreAuthorize("hasAnyRole('WAREHOUSE_STAFF', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN')")
     @Operation(summary = "Record box weight/dimensions and generate packing slip for shipment")
     public ResponseEntity<ApiResponse<PackingSlipResponse>> createPackingSlip(
             @AuthenticationPrincipal UserPrincipal principal,
@@ -121,7 +144,7 @@ public class WarehouseController {
     }
 
     @PostMapping("/manifests")
-    @PreAuthorize("hasAnyRole('WAREHOUSE_STAFF', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN')")
     @Operation(summary = "Create dispatch manifest grouping packaged shipments for carrier vehicle pickup")
     public ResponseEntity<ApiResponse<DispatchManifestResponse>> createManifest(@Valid @RequestBody CreateManifestRequest request) {
         DispatchManifestResponse response = outboundService.createManifest(request);
@@ -129,7 +152,7 @@ public class WarehouseController {
     }
 
     @PostMapping("/manifests/{id}/dispatch")
-    @PreAuthorize("hasAnyRole('WAREHOUSE_STAFF', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN')")
     @Operation(summary = "Mark manifest DISPATCHED and transition associated shipments to IN_TRANSIT")
     public ResponseEntity<ApiResponse<DispatchManifestResponse>> dispatchManifest(@PathVariable UUID id) {
         DispatchManifestResponse response = outboundService.dispatchManifest(id);

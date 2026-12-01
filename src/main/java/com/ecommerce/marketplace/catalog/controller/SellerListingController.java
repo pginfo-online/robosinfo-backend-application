@@ -33,6 +33,7 @@ public class SellerListingController {
 
     private final SellerListingService listingService;
     private final SellerService sellerService;
+    private final com.ecommerce.marketplace.seller.security.CurrentSellerService currentSellerService;
 
     @PostMapping
     @PreAuthorize("hasRole('SELLER')")
@@ -40,7 +41,7 @@ public class SellerListingController {
     public ResponseEntity<ApiResponse<SellerListingResponse>> createListing(
             @AuthenticationPrincipal UserPrincipal principal,
             @Valid @RequestBody SellerListingRequest request) {
-        SellerProfileResponse seller = sellerService.getSellerByUserId(principal.getId());
+        var seller = currentSellerService.requireActive(principal);
         SellerListingResponse response = listingService.createOrUpdateListing(seller.getId(), request);
         return ResponseEntity.ok(ApiResponse.success("Listing saved", response));
     }
@@ -52,10 +53,11 @@ public class SellerListingController {
             @AuthenticationPrincipal UserPrincipal principal,
             @RequestParam(required = false) String search,
             @RequestParam(required = false) Boolean isActive,
+            @RequestParam(required = false) java.util.UUID productId,
             @PageableDefault(size = 20, sort = "createdAt", direction = Sort.Direction.DESC) Pageable pageable) {
-        SellerProfileResponse seller = sellerService.getSellerByUserId(principal.getId());
+        var seller = currentSellerService.require(principal);
         PageResponse<SellerListingDetailResponse> listings = listingService.getMyListingsEnriched(
-            seller.getId(), pageable, search, isActive);
+            seller.getId(), pageable, search, isActive, productId);
         return ResponseEntity.ok(ApiResponse.success(listings));
     }
 
@@ -65,7 +67,7 @@ public class SellerListingController {
     public ResponseEntity<ApiResponse<SellerListingDetailResponse>> getListingById(
             @AuthenticationPrincipal UserPrincipal principal,
             @PathVariable UUID id) {
-        SellerProfileResponse seller = sellerService.getSellerByUserId(principal.getId());
+        var seller = currentSellerService.require(principal);
         SellerListingDetailResponse response = listingService.getListingDetail(seller.getId(), id);
         return ResponseEntity.ok(ApiResponse.success(response));
     }
@@ -77,7 +79,7 @@ public class SellerListingController {
             @AuthenticationPrincipal UserPrincipal principal,
             @PathVariable UUID id,
             @Valid @RequestBody UpdateListingRequest request) {
-        SellerProfileResponse seller = sellerService.getSellerByUserId(principal.getId());
+        var seller = currentSellerService.requireActive(principal);
         SellerListingDetailResponse response = listingService.updateListing(seller.getId(), id, request);
         return ResponseEntity.ok(ApiResponse.success("Listing updated", response));
     }
@@ -88,7 +90,7 @@ public class SellerListingController {
     public ResponseEntity<ApiResponse<Void>> deleteListing(
             @AuthenticationPrincipal UserPrincipal principal,
             @PathVariable UUID id) {
-        SellerProfileResponse seller = sellerService.getSellerByUserId(principal.getId());
+        var seller = currentSellerService.requireActive(principal);
         listingService.deleteListing(seller.getId(), id);
         return ResponseEntity.ok(ApiResponse.success("Listing deleted successfully", null));
     }

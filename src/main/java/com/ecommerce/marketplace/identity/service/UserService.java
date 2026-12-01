@@ -23,6 +23,39 @@ public class UserService {
 
     private final UserRepository userRepository;
     private final UserAddressRepository addressRepository;
+    private final org.springframework.security.crypto.password.PasswordEncoder passwordEncoder;
+    private final com.ecommerce.marketplace.identity.repository.RefreshTokenRepository refreshTokenRepository;
+
+    /**
+     * Sets or changes the caller's password. Accounts created by OTP have no password yet, so the current password is
+     * only required when one exists. Revokes every refresh token so other sessions must sign in again.
+     */
+    @Transactional
+    public void changePassword(UUID userId, String currentPassword, String newPassword) {
+        User user = userRepository.findById(userId)
+            .orElseThrow(() -> new ResourceNotFoundException("User", userId.toString()));
+        if (newPassword == null || newPassword.length() < 8 || newPassword.length() > 100
+                || !newPassword.matches(".*[A-Za-z].*") || !newPassword.matches(".*\\d.*")) {
+            throw new com.ecommerce.marketplace.common.exception.BusinessRuleException(
+                "Password must be 8-100 characters with a letter and a number", "WEAK_PASSWORD");
+        }
+        if (user.getPasswordHash() != null) {
+            if (currentPassword == null || !passwordEncoder.matches(currentPassword, user.getPasswordHash())) {
+                throw new com.ecommerce.marketplace.common.exception.BusinessRuleException("Current password is incorrect", "INVALID_CURRENT_PASSWORD");
+            }
+            if (passwordEncoder.matches(newPassword, user.getPasswordHash())) {
+                throw new com.ecommerce.marketplace.common.exception.BusinessRuleException("New password must be different", "PASSWORD_UNCHANGED");
+            }
+        }
+        user.setPasswordHash(passwordEncoder.encode(newPassword));
+        userRepository.save(user);
+        refreshTokenRepository.revokeAllByUserId(userId);
+    }
+
+    @Transactional(readOnly = true)
+    public boolean hasPassword(UUID userId) {
+        return userRepository.findById(userId).map(u -> u.getPasswordHash() != null).orElse(false);
+    }
 
     @Transactional(readOnly = true)
     public UserProfileResponse getProfile(UUID userId) {
@@ -38,10 +71,21 @@ public class UserService {
             .orElseThrow(() -> new ResourceNotFoundException("USER_NOT_FOUND", "User not found"));
 
         if (name != null && !name.isBlank()) {
-            user.setName(name);
+            String n = name.trim();
+            if (n.length() < 2 || n.length() > 100) {
+                throw new com.ecommerce.marketplace.common.exception.BusinessRuleException("Name must be 2-100 characters", "INVALID_NAME");
+            }
+            user.setName(n);
         }
         if (email != null && !email.isBlank()) {
-            user.setEmail(email);
+            String e = email.trim().toLowerCase();
+            if (e.length() > 150 || !e.matches("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")) {
+                throw new com.ecommerce.marketplace.common.exception.BusinessRuleException("Enter a valid email address", "INVALID_EMAIL");
+            }
+            if (!e.equalsIgnoreCase(user.getEmail()) && userRepository.existsByEmail(e)) {
+                throw new com.ecommerce.marketplace.common.exception.BusinessRuleException("Email address is already registered", "EMAIL_ALREADY_EXISTS");
+            }
+            user.setEmail(e);
         }
 
         user = userRepository.save(user);

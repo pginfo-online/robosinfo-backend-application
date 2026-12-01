@@ -10,4 +10,7 @@ import java.util.UUID;
 @Repository
 public interface PicklistItemRepository extends JpaRepository<PicklistItem, UUID> {
     List<PicklistItem> findByPicklistId(UUID picklistId);
+
+    /** True once the order item is on a live (not cancelled) pick list. */
+    boolean existsByOrderItemIdAndPicklist_StatusNot(UUID orderItemId, com.ecommerce.marketplace.warehouse.model.PicklistStatus status);
 }

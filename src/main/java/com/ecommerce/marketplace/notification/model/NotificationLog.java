@@ -47,4 +47,7 @@ public class NotificationLog {
     @CreatedDate
     @Column(name = "sent_at", nullable = false, updatable = false)
     private Instant sentAt;
+
+    @Column(name = "read_at")
+    private Instant readAt;
 }

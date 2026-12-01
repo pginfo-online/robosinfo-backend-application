@@ -44,6 +44,7 @@ public class Review extends BaseEntity {
     @Column(columnDefinition = "TEXT")
     private String comment;
 
+    @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.JSON)
     @Column(name = "photo_urls", columnDefinition = "jsonb")
     private String photoUrls;
 

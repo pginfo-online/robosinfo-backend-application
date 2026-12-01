@@ -29,6 +29,8 @@ public class ProductResponse {
     private UUID createdBy;
     private List<VariantResponse> variants;
     private List<String> imageUrls;
+    private List<ProductImageResponse> images;
+    private String rejectionReason;
     private Double averageRating;
     private Long totalReviews;
     private Instant createdAt;

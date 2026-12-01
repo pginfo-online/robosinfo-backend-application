@@ -5,6 +5,7 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
+import java.util.List;
 import java.util.UUID;
 
 @Data
@@ -29,6 +30,7 @@ public class AdminLoginResponse {
         private String email;
         private String fullName;
         private String role;
+        private List<String> roles;
         private boolean mfaEnabled;
     }
 }

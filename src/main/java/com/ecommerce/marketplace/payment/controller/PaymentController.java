@@ -24,16 +24,18 @@ public class PaymentController {
     @PostMapping("/intent")
     @Operation(summary = "Create Razorpay payment intent for an order (idempotent)")
     public ResponseEntity<ApiResponse<PaymentIntentResponse>> createIntent(
+            @org.springframework.security.core.annotation.AuthenticationPrincipal com.ecommerce.marketplace.identity.security.UserPrincipal principal,
             @Valid @RequestBody CreatePaymentIntentRequest request) {
-        PaymentIntentResponse response = paymentService.createPaymentIntent(request);
+        PaymentIntentResponse response = paymentService.createPaymentIntent(principal.getId(), request);
         return ResponseEntity.ok(ApiResponse.success("Payment intent created", response));
     }
 
     @PostMapping("/verify")
     @Operation(summary = "Verify Razorpay payment signature and advance order to PAID")
     public ResponseEntity<ApiResponse<Boolean>> verifyPayment(
+            @org.springframework.security.core.annotation.AuthenticationPrincipal com.ecommerce.marketplace.identity.security.UserPrincipal principal,
             @Valid @RequestBody VerifyPaymentRequest request) {
-        boolean verified = paymentService.verifyPayment(request);
+        boolean verified = paymentService.verifyPayment(principal.getId(), request);
         return ResponseEntity.ok(ApiResponse.success("Payment verified successfully", verified));
     }
 

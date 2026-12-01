@@ -33,7 +33,7 @@ public class ProductService {
     private final ReviewRepository reviewRepository;
 
     @Transactional
-    public ProductResponse createProduct(UUID createdBy, ProductRequest request) {
+    public ProductResponse createProduct(UUID createdBy, boolean privileged, ProductRequest request) {
         if (!categoryRepository.existsById(request.getCategoryId())) {
             throw new ResourceNotFoundException("Category", request.getCategoryId().toString());
         }
@@ -54,7 +54,8 @@ public class ProductService {
             .categoryId(request.getCategoryId())
             .brandId(request.getBrandId())
             .attributes(request.getAttributes())
-            .status(ProductStatus.APPROVED) // Auto-approved in v1
+            // admin-created products go live; seller products wait for moderation
+            .status(privileged ? ProductStatus.APPROVED : ProductStatus.UNDER_REVIEW)
             .createdBy(createdBy)
             .build();
 
@@ -82,9 +83,8 @@ public class ProductService {
     }
 
     @Transactional
-    public ProductResponse updateProduct(UUID userId, UUID id, ProductRequest request) {
-        Product product = productRepository.findById(id)
-            .orElseThrow(() -> new ResourceNotFoundException("Product", id.toString()));
+    public ProductResponse updateProduct(UUID userId, boolean privileged, UUID id, ProductRequest request) {
+        Product product = findModifiable(userId, privileged, id);
 
         if (request.getTitle() != null && !request.getTitle().isBlank()) {
             product.setTitle(request.getTitle());
@@ -107,19 +107,31 @@ public class ProductService {
         if (request.getAttributes() != null) {
             product.setAttributes(request.getAttributes());
         }
+        if (!privileged && product.getStatus() == ProductStatus.APPROVED) {
+            product.setStatus(ProductStatus.UNDER_REVIEW); // seller content changes are re-moderated
+        }
 
         product = productRepository.save(product);
         return toProductResponse(product);
     }
 
     @Transactional
-    public void deleteProduct(UUID userId, UUID id) {
-        Product product = productRepository.findById(id)
-            .orElseThrow(() -> new ResourceNotFoundException("Product", id.toString()));
+    public void deleteProduct(UUID userId, boolean privileged, UUID id) {
+        Product product = findModifiable(userId, privileged, id);
         product.setStatus(ProductStatus.SUSPENDED);
         productRepository.save(product);
     }
 
+
+    /** Admins may modify any product; anyone else only products they created (404 otherwise, to avoid leaking existence). */
+    private Product findModifiable(UUID userId, boolean privileged, UUID id) {
+        Product product = productRepository.findById(id)
+            .orElseThrow(() -> new ResourceNotFoundException("Product", id.toString()));
+        if (!privileged && !product.getCreatedBy().equals(userId)) {
+            throw new ResourceNotFoundException("Product", id.toString());
+        }
+        return product;
+    }
 
     @Transactional(readOnly = true)
     public ProductResponse getProductById(UUID id) {
@@ -195,8 +207,13 @@ public class ProductService {
                 .build())
             .collect(Collectors.toList());
 
-        List<String> imageUrls = imageRepository.findByProductIdOrderByDisplayOrderAsc(product.getId()).stream()
-            .map(ProductImage::getUrl)
+        List<ProductImage> imageRows = imageRepository.findByProductIdOrderByDisplayOrderAsc(product.getId());
+        List<String> imageUrls = imageRows.stream().map(ProductImage::getUrl).collect(Collectors.toList());
+        List<ProductImageResponse> images = imageRows.stream()
+            .map(img -> ProductImageResponse.builder()
+                .id(img.getId()).url(img.getUrl()).variantId(img.getVariantId())
+                .isPrimary(img.getIsPrimary()).displayOrder(img.getDisplayOrder()).altText(img.getAltText())
+                .build())
             .collect(Collectors.toList());
 
         Double avgRating = reviewRepository.getAverageRatingByProductId(product.getId());
@@ -216,10 +233,123 @@ public class ProductService {
             .createdBy(product.getCreatedBy())
             .variants(variants)
             .imageUrls(imageUrls)
+            .images(images)
+            .rejectionReason(product.getRejectionReason())
             .averageRating(avgRating != null ? Math.round(avgRating * 10.0) / 10.0 : 0.0)
             .totalReviews(reviewCount != null ? reviewCount : 0L)
             .createdAt(product.getCreatedAt())
             .build();
+    }
+
+    // ─── Seller catalogue management ──────────────────────────────────────
+
+    @Transactional(readOnly = true)
+    public PageResponse<ProductResponse> getOwnedProducts(UUID owner, ProductStatus status, String search, Pageable pageable) {
+        String q = search == null || search.isBlank() ? null : search.trim();
+        Page<Product> page = productRepository.searchOwned(owner, status, q, pageable);
+        List<ProductResponse> data = page.getContent().stream().map(this::toProductResponse).collect(Collectors.toList());
+        return new PageResponse<>(data, page.getTotalElements(), null, page.hasNext());
+    }
+
+    @Transactional(readOnly = true)
+    public ProductResponse getOwnedProduct(UUID userId, boolean privileged, UUID id) {
+        return toProductResponse(findModifiable(userId, privileged, id));
+    }
+
+    @Transactional
+    public ProductResponse submitForApproval(UUID userId, boolean privileged, UUID id) {
+        Product product = findModifiable(userId, privileged, id);
+        if (product.getStatus() != ProductStatus.DRAFT && product.getStatus() != ProductStatus.REJECTED) {
+            throw new BusinessRuleException(
+                "Only draft or rejected products can be submitted (current: " + product.getStatus() + ")", "INVALID_PRODUCT_STATE");
+        }
+        if (product.getVariants().isEmpty()) {
+            throw new BusinessRuleException("Add at least one variant before submitting", "VARIANT_REQUIRED");
+        }
+        product.setStatus(ProductStatus.UNDER_REVIEW);
+        product.setRejectionReason(null);
+        return toProductResponse(productRepository.save(product));
+    }
+
+    @Transactional
+    public ProductResponse addVariant(UUID userId, boolean privileged, UUID productId, VariantRequest vr) {
+        Product product = findModifiable(userId, privileged, productId);
+        assertNotSuspended(product);
+        String sku = vr.getSku().trim();
+        if (variantRepository.existsBySku(sku)) {
+            throw new BusinessRuleException("SKU already exists: " + sku, "SKU_ALREADY_EXISTS");
+        }
+        product.getVariants().add(ProductVariant.builder()
+            .product(product)
+            .sku(sku)
+            .variantAttributes(vr.getVariantAttributes())
+            .weightGrams(vr.getWeightGrams())
+            .dimensionsCm(vr.getDimensionsCm())
+            .isActive(true)
+            .build());
+        return toProductResponse(productRepository.save(product));
+    }
+
+    @Transactional
+    public ProductResponse updateVariant(UUID userId, boolean privileged, UUID productId, UUID variantId, UpdateVariantRequest req) {
+        Product product = findModifiable(userId, privileged, productId);
+        assertNotSuspended(product);
+        ProductVariant variant = product.getVariants().stream()
+            .filter(v -> v.getId().equals(variantId)).findFirst()
+            .orElseThrow(() -> new ResourceNotFoundException("Variant", variantId.toString()));
+        if (req.getVariantAttributes() != null && !req.getVariantAttributes().isBlank()) variant.setVariantAttributes(req.getVariantAttributes());
+        if (req.getWeightGrams() != null) variant.setWeightGrams(req.getWeightGrams());
+        if (req.getDimensionsCm() != null) variant.setDimensionsCm(req.getDimensionsCm().isBlank() ? null : req.getDimensionsCm());
+        if (req.getIsActive() != null) variant.setIsActive(req.getIsActive());
+        return toProductResponse(productRepository.save(product));
+    }
+
+    @Transactional
+    public ProductResponse addImage(UUID userId, boolean privileged, UUID productId, ProductImageRequest req) {
+        Product product = findModifiable(userId, privileged, productId);
+        assertNotSuspended(product);
+        if (req.getVariantId() != null && product.getVariants().stream().noneMatch(v -> v.getId().equals(req.getVariantId()))) {
+            throw new ResourceNotFoundException("Variant", req.getVariantId().toString());
+        }
+        List<ProductImage> existing = imageRepository.findByProductIdOrderByDisplayOrderAsc(productId);
+        if (existing.size() >= 12) {
+            throw new BusinessRuleException("A product can have at most 12 images", "TOO_MANY_IMAGES");
+        }
+        boolean primary = existing.isEmpty() || Boolean.TRUE.equals(req.getIsPrimary());
+        if (primary) {
+            existing.forEach(img -> img.setIsPrimary(false));
+            imageRepository.saveAll(existing);
+        }
+        imageRepository.save(ProductImage.builder()
+            .product(product)
+            .variantId(req.getVariantId())
+            .url(req.getUrl())
+            .altText(req.getAltText())
+            .isPrimary(primary)
+            .displayOrder(existing.stream().mapToInt(ProductImage::getDisplayOrder).max().orElse(-1) + 1)
+            .build());
+        return toProductResponse(product);
+    }
+
+    @Transactional
+    public ProductResponse deleteImage(UUID userId, boolean privileged, UUID productId, UUID imageId) {
+        Product product = findModifiable(userId, privileged, productId);
+        ProductImage image = imageRepository.findById(imageId)
+            .filter(img -> img.getProduct().getId().equals(productId))
+            .orElseThrow(() -> new ResourceNotFoundException("Image", imageId.toString()));
+        imageRepository.delete(image);
+        if (Boolean.TRUE.equals(image.getIsPrimary())) {
+            imageRepository.findByProductIdOrderByDisplayOrderAsc(productId).stream()
+                .filter(img -> !img.getId().equals(imageId)).findFirst()
+                .ifPresent(next -> { next.setIsPrimary(true); imageRepository.save(next); });
+        }
+        return toProductResponse(product);
+    }
+
+    private static void assertNotSuspended(Product product) {
+        if (product.getStatus() == ProductStatus.SUSPENDED) {
+            throw new BusinessRuleException("Suspended products cannot be changed", "PRODUCT_SUSPENDED");
+        }
     }
 
     private String generateSlug(String input) {

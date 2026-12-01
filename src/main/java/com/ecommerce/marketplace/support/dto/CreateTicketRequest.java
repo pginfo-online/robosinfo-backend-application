@@ -1,5 +1,8 @@
 package com.ecommerce.marketplace.support.dto;
 
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.*;
+
 import com.ecommerce.marketplace.support.model.TicketCategory;
 import com.ecommerce.marketplace.support.model.TicketPriority;
 import jakarta.validation.constraints.NotBlank;
@@ -25,8 +28,10 @@ public class CreateTicketRequest {
     private TicketPriority priority = TicketPriority.MEDIUM;
 
     @NotBlank(message = "Subject is required")
+    @Size(min = 3, max = 200, message = "Subject must be 3-200 characters")
     private String subject;
 
     @NotBlank(message = "Description is required")
+    @Size(min = 5, max = 4000, message = "Description must be 5-4000 characters")
     private String description;
 }

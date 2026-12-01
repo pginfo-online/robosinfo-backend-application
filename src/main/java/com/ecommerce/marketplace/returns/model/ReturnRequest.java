@@ -49,6 +49,7 @@ public class ReturnRequest extends BaseEntity {
     @Column(name = "customer_notes", columnDefinition = "TEXT")
     private String customerNotes;
 
+    @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.JSON)
     @Column(name = "photo_urls", columnDefinition = "jsonb")
     private String photoUrls;
 
@@ -57,6 +58,7 @@ public class ReturnRequest extends BaseEntity {
     @Builder.Default
     private ReturnStatus status = ReturnStatus.REQUESTED;
 
+    @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.JSON)
     @Column(name = "pickup_address_snapshot", columnDefinition = "jsonb")
     private String pickupAddressSnapshot;
 

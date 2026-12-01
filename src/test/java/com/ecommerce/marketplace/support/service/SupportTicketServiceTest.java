@@ -98,11 +98,13 @@ class SupportTicketServiceTest {
 
         when(ticketRepository.findById(ticketId)).thenReturn(Optional.of(ticket));
 
-        BusinessRuleException ex = assertThrows(BusinessRuleException.class, () ->
+        // another user's ticket is reported as not found (no existence leak), for customers and sellers alike
+        assertThrows(com.ecommerce.marketplace.common.exception.ResourceNotFoundException.class, () ->
                 supportTicketService.addMessage(otherCustomer, SenderRole.CUSTOMER, ticketId, msgReq)
         );
-
-        assertTrue(ex.getMessage().contains("Ticket does not belong to customer"));
+        assertThrows(com.ecommerce.marketplace.common.exception.ResourceNotFoundException.class, () ->
+                supportTicketService.addMessage(otherCustomer, SenderRole.SELLER, ticketId, msgReq)
+        );
     }
 
     @Test

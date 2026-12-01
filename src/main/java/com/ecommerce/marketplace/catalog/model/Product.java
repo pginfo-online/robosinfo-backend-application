@@ -37,6 +37,7 @@ public class Product extends BaseEntity {
     @Column(name = "brand_id")
     private UUID brandId;
 
+    @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.JSON)
     @Column(columnDefinition = "jsonb")
     private String attributes;
 

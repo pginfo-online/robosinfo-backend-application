@@ -36,6 +36,7 @@ public class TicketMessage {
     @Column(nullable = false, columnDefinition = "TEXT")
     private String message;
 
+    @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.JSON)
     @Column(name = "attachment_urls", columnDefinition = "jsonb")
     private String attachmentUrls;
 

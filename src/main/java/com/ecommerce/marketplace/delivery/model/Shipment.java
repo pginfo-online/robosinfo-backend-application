@@ -75,6 +75,7 @@ public class Shipment extends BaseEntity {
     @Column(name = "recipient_phone", length = 20)
     private String recipientPhone;
 
+    @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.JSON)
     @Column(name = "shipping_address_snapshot", columnDefinition = "jsonb")
     private String shippingAddressSnapshot;
 

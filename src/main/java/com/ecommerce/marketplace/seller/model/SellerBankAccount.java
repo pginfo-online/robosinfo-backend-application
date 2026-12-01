@@ -29,6 +29,7 @@ public class SellerBankAccount {
     private String accountHolder;
 
     @Column(name = "account_number_encrypted", nullable = false, length = 500)
+    @jakarta.persistence.Convert(converter = com.ecommerce.marketplace.seller.security.BankNumberCrypto.JpaConverter.class)
     private String accountNumberEncrypted;
 
     @Column(name = "ifsc_code", nullable = false, length = 11)

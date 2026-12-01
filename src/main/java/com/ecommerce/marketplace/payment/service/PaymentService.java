@@ -1,6 +1,7 @@
 package com.ecommerce.marketplace.payment.service;
 
 import com.ecommerce.marketplace.common.exception.BusinessRuleException;
+import com.ecommerce.marketplace.common.exception.PaymentGatewayException;
 import com.ecommerce.marketplace.common.exception.ResourceNotFoundException;
 import com.ecommerce.marketplace.order.model.Order;
 import com.ecommerce.marketplace.order.model.OrderStatus;
@@ -49,8 +50,35 @@ public class PaymentService {
     @Value("${app.razorpay.key-secret:secret_placeholder}")
     private String razorpayKeySecret;
 
+    /** Mock payment orders without keys: tests only. Off everywhere else, so missing keys fail loudly. */
+    @Value("${app.razorpay.allow-mock:false}")
+    private boolean allowMock;
+
     @Value("${app.razorpay.webhook-secret:webhook_secret_placeholder}")
     private String webhookSecret;
+
+    /** Customer-facing: the order must belong to the caller (404 otherwise) before an intent is created or reused. */
+    @Transactional
+    public PaymentIntentResponse createPaymentIntent(UUID customerId, CreatePaymentIntentRequest request) {
+        Order order = orderRepository.findById(request.getOrderId())
+            .filter(o -> o.getCustomerId().equals(customerId))
+            .orElseThrow(() -> new ResourceNotFoundException("Order", request.getOrderId().toString()));
+        paymentIntentRepository.findByIdempotencyKey(request.getIdempotencyKey())
+            .filter(pi -> !pi.getOrderId().equals(order.getId()))
+            .ifPresent(pi -> { throw new BusinessRuleException("Idempotency key already used for another order", "IDEMPOTENCY_CONFLICT"); });
+        return createPaymentIntent(request);
+    }
+
+    /** Customer-facing: the paid order must belong to the caller (404 otherwise); the signature is still verified server-side. */
+    @Transactional
+    public boolean verifyPayment(UUID customerId, VerifyPaymentRequest request) {
+        PaymentIntent intent = paymentIntentRepository.findByRazorpayOrderId(request.getRazorpayOrderId())
+            .orElseThrow(() -> new ResourceNotFoundException("Payment Intent", request.getRazorpayOrderId()));
+        orderRepository.findById(intent.getOrderId())
+            .filter(o -> o.getCustomerId().equals(customerId))
+            .orElseThrow(() -> new ResourceNotFoundException("Payment Intent", request.getRazorpayOrderId()));
+        return verifyPayment(request);
+    }
 
     @Transactional
     public PaymentIntentResponse createPaymentIntent(CreatePaymentIntentRequest request) {
@@ -67,19 +95,27 @@ public class PaymentService {
         }
 
         String razorpayOrderId;
-        try {
-            if (razorpayClient != null && !razorpayKeyId.contains("placeholder")) {
+        if (gatewayConfigured()) {
+            // Real keys are set: a failure here must surface, never fall back to a fake order.
+            try {
                 JSONObject orderRequest = new JSONObject();
                 orderRequest.put("amount", order.getTotalPaisa());
                 orderRequest.put("currency", "INR");
                 orderRequest.put("receipt", order.getOrderNumber());
                 com.razorpay.Order rzpOrder = razorpayClient.orders.create(orderRequest);
                 razorpayOrderId = rzpOrder.get("id");
-            } else {
-                razorpayOrderId = "order_mock_" + UUID.randomUUID().toString().replace("-", "").substring(0, 14);
+            } catch (Exception e) {
+                log.error("Razorpay order creation failed for {} (key {}): {}",
+                    order.getOrderNumber(), maskedKeyId(), e.getMessage());
+                throw new PaymentGatewayException(
+                    "The payment gateway couldn't start this payment. Please try again in a moment.", e);
             }
-        } catch (Exception e) {
-            log.error("Failed to create Razorpay order: {}", e.getMessage());
+        } else {
+            if (!allowMock) {
+                log.error("Payment intent refused for {}: RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET are not set on the server", order.getOrderNumber());
+                throw PaymentGatewayException.notConfigured();
+            }
+            // Tests only (app.razorpay.allow-mock=true): mock order id, which the website refuses to charge.
             razorpayOrderId = "order_mock_" + UUID.randomUUID().toString().replace("-", "").substring(0, 14);
         }
 
@@ -94,7 +130,9 @@ public class PaymentService {
 
         intent = paymentIntentRepository.save(intent);
 
-        orderService.updateOrderStatus(order.getId(), OrderStatus.PAYMENT_PENDING);
+        if (order.getStatus() == OrderStatus.CREATED) { // a retry on a PAYMENT_PENDING order keeps its status
+            orderService.updateOrderStatus(order.getId(), OrderStatus.PAYMENT_PENDING);
+        }
 
         return toPaymentIntentResponse(intent);
     }
@@ -229,8 +267,11 @@ public class PaymentService {
     }
 
     private boolean verifySignature(String orderId, String paymentId, String signature) {
-        if (orderId.startsWith("order_mock_") || razorpayKeySecret.contains("placeholder")) {
-            return true; // Bypass in mock/dev mode
+        if (!gatewayConfigured()) {
+            return allowMock && orderId.startsWith("order_mock_"); // tests only: mock orders, no keys
+        }
+        if (orderId.startsWith("order_mock_")) {
+            return false; // a mock order can never be paid once real keys are configured
         }
         try {
             String data = orderId + "|" + paymentId;
@@ -242,8 +283,11 @@ public class PaymentService {
     }
 
     private boolean verifyWebhookSignature(String payload, String signature) {
-        if (webhookSecret.contains("placeholder") || signature == null) {
-            return true; // Bypass in mock/dev mode
+        if (webhookSecret == null || webhookSecret.isBlank() || webhookSecret.contains("placeholder")) {
+            return true; // Only bypass when explicitly running without a configured webhook secret
+        }
+        if (signature == null || signature.isBlank()) {
+            return false;
         }
         try {
             return calculateHmacSha256(payload, webhookSecret).equalsIgnoreCase(signature);
@@ -258,6 +302,36 @@ public class PaymentService {
         sha256Hmac.init(secretKey);
         byte[] hash = sha256Hmac.doFinal(data.getBytes(StandardCharsets.UTF_8));
         return HexFormat.of().formatHex(hash);
+    }
+
+    /** True when real Razorpay keys are set (both id and secret, not placeholders). */
+    boolean gatewayConfigured() {
+        return razorpayClient != null
+            && razorpayKeyId != null && !razorpayKeyId.isBlank() && !razorpayKeyId.contains("placeholder")
+            && razorpayKeySecret != null && !razorpayKeySecret.isBlank() && !razorpayKeySecret.contains("placeholder");
+    }
+
+    private String maskedKeyId() {
+        if (razorpayKeyId == null || razorpayKeyId.length() < 13) return "(unset)";
+        return razorpayKeyId.substring(0, 9) + "…" + razorpayKeyId.substring(razorpayKeyId.length() - 4);
+    }
+
+    @jakarta.annotation.PostConstruct
+    void logGatewayMode() {
+        if (gatewayConfigured()) {
+            log.info("Razorpay gateway configured ({} mode, key {})",
+                razorpayKeyId.startsWith("rzp_live_") ? "LIVE" : "TEST", maskedKeyId());
+        } else if (allowMock) {
+            log.warn("Razorpay keys not set: mock payment orders enabled (app.razorpay.allow-mock=true, tests only)");
+        } else {
+            log.error("""
+
+                ************************************************************************
+                 RAZORPAY KEYS MISSING: RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET are empty.
+                 Customers can't pay until they are set in roboinfobackend/.env and the
+                 backend is restarted (use .\\run-dev.ps1).
+                ************************************************************************""");
+        }
     }
 
     private PaymentIntentResponse toPaymentIntentResponse(PaymentIntent intent) {

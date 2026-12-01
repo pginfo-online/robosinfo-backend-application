@@ -73,4 +73,13 @@ public class Seller extends BaseEntity {
     @Column(name = "return_policy_days")
     @Builder.Default
     private Integer returnPolicyDays = 7;
+
+    @Column(name = "rejection_reason", columnDefinition = "text")
+    private String rejectionReason;
+
+    @Column(name = "submitted_at")
+    private java.time.Instant submittedAt;
+
+    @Column(name = "reviewed_at")
+    private java.time.Instant reviewedAt;
 }

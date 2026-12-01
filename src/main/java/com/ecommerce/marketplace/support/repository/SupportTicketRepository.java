@@ -24,4 +24,8 @@ public interface SupportTicketRepository extends JpaRepository<SupportTicket, UU
     Page<SupportTicket> findByAssignedAgentId(UUID agentId, Pageable pageable);
 
     List<SupportTicket> findByStatusInAndSlaDueAtBeforeAndIsEscalatedFalse(List<TicketStatus> statuses, Instant cutoff);
+
+    long countByStatus(TicketStatus status);
+
+    long countByIsEscalatedTrue();
 }

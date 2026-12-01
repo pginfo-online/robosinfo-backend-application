@@ -2,6 +2,9 @@ package com.ecommerce.marketplace.audit.model;
 
 import jakarta.persistence.*;
 import lombok.*;
+import org.hibernate.annotations.ColumnTransformer;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import org.springframework.data.annotation.CreatedDate;
 import org.springframework.data.jpa.domain.support.AuditingEntityListener;
 
@@ -37,15 +40,18 @@ public class AuditLog {
     @Column(name = "target_id", nullable = false)
     private UUID targetId;
 
+    @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "before_state", columnDefinition = "jsonb")
     private String beforeState;
 
+    @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "after_state", columnDefinition = "jsonb")
     private String afterState;
 
     @Column(columnDefinition = "text")
     private String reason;
 
+    @ColumnTransformer(read = "host(ip_address)", write = "?::inet")
     @Column(name = "ip_address", columnDefinition = "inet")
     private String ipAddress;
 

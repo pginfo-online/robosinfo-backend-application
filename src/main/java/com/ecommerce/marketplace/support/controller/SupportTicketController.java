@@ -54,8 +54,7 @@ public class SupportTicketController {
             @PathVariable UUID id) {
         boolean isStaff = principal.getAuthorities().stream()
             .anyMatch(a -> a.getAuthority().equals(RoleName.ROLE_ADMIN.name()) ||
-                           a.getAuthority().equals(RoleName.ROLE_SUPER_ADMIN.name()) ||
-                           a.getAuthority().equals(RoleName.ROLE_WAREHOUSE_STAFF.name()));
+                           a.getAuthority().equals(RoleName.ROLE_SUPER_ADMIN.name()));
 
         SupportTicketResponse response = ticketService.getTicketById(principal.getId(), isStaff, id);
         return ResponseEntity.ok(ApiResponse.success(response));

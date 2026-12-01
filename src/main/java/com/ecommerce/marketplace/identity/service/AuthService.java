@@ -224,7 +224,7 @@ public class AuthService {
         return generateAuthResponse(user);
     }
 
-    @Transactional(readOnly = true)
+    @Transactional
     public AuthResponse login(LoginRequest request) {
         String identifier = request.getLoginIdentifier();
         if (identifier.isBlank()) {

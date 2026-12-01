@@ -23,4 +23,8 @@ public class SellerListingResponse {
     private Boolean isActive;
     private ConditionType condition;
     private FulfillmentType fulfillmentType;
+    /** Public storefront fields: the selling business and live stock (available = physical - reserved - damaged). */
+    private String sellerName;
+    private Integer availableQty;
+    private Boolean inStock;
 }

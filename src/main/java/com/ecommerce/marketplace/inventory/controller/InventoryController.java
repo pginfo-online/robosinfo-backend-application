@@ -3,6 +3,7 @@ package com.ecommerce.marketplace.inventory.controller;
 import com.ecommerce.marketplace.common.dto.ApiResponse;
 import com.ecommerce.marketplace.common.dto.PageResponse;
 import com.ecommerce.marketplace.identity.security.UserPrincipal;
+import com.ecommerce.marketplace.seller.security.CurrentSellerService;
 import com.ecommerce.marketplace.inventory.dto.*;
 import com.ecommerce.marketplace.inventory.service.InventoryService;
 import com.ecommerce.marketplace.seller.dto.SellerProfileResponse;
@@ -31,6 +32,19 @@ public class InventoryController {
 
     private final InventoryService inventoryService;
     private final SellerService sellerService;
+    private final com.ecommerce.marketplace.seller.security.CurrentSellerService currentSellerService;
+    private final com.ecommerce.marketplace.wms.service.WmsInboundOps wmsInboundOps;
+
+    @PostMapping("/send-to-warehouse")
+    @PreAuthorize("hasRole('SELLER')")
+    @Operation(summary = "Tell the warehouse that holds this SKU that units are on their way (creates an expected receipt)")
+    public ResponseEntity<ApiResponse<com.ecommerce.marketplace.wms.service.WmsInboundOps.SellerSendResult>> sendToWarehouse(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @Valid @RequestBody com.ecommerce.marketplace.wms.service.WmsInboundOps.SellerSendRequest request) {
+        var seller = currentSellerService.requireActive(principal);
+        return ResponseEntity.ok(ApiResponse.success("Warehouse notified",
+            wmsInboundOps.sellerSendsStock(seller.getId(), principal.getId(), request)));
+    }
 
     @PostMapping("/adjust")
     @PreAuthorize("hasRole('SELLER')")
@@ -38,7 +52,8 @@ public class InventoryController {
     public ResponseEntity<ApiResponse<InventoryStockResponse>> adjustStock(
             @AuthenticationPrincipal UserPrincipal principal,
             @Valid @RequestBody AdjustStockRequest request) {
-        SellerProfileResponse seller = sellerService.getSellerByUserId(principal.getId());
+        var seller = currentSellerService.requireActive(principal);
+        request.setWarehouseId(null); // never trust a client warehouse id
         InventoryStockResponse response = inventoryService.adjustStock(seller.getId(), request);
         return ResponseEntity.ok(ApiResponse.success("Stock adjusted successfully", response));
     }
@@ -51,7 +66,7 @@ public class InventoryController {
             @RequestParam(required = false) String status,
             @RequestParam(required = false) String search,
             @PageableDefault(size = 20, sort = "updatedAt", direction = Sort.Direction.DESC) Pageable pageable) {
-        SellerProfileResponse seller = sellerService.getSellerByUserId(principal.getId());
+        var seller = currentSellerService.require(principal);
         PageResponse<InventoryDetailResponse> response = inventoryService.getMyStockEnriched(
             seller.getId(), pageable, status, search);
         return ResponseEntity.ok(ApiResponse.success(response));
@@ -62,9 +77,10 @@ public class InventoryController {
     @Operation(summary = "Get inventory adjustment history and audit logs")
     public ResponseEntity<ApiResponse<PageResponse<StockAuditLogResponse>>> getInventoryLogs(
             @AuthenticationPrincipal UserPrincipal principal,
+            @RequestParam(required = false) UUID variantId,
             @PageableDefault(size = 20, sort = "createdAt", direction = Sort.Direction.DESC) Pageable pageable) {
-        SellerProfileResponse seller = sellerService.getSellerByUserId(principal.getId());
-        PageResponse<StockAuditLogResponse> response = inventoryService.getInventoryAuditLogs(seller.getId(), pageable);
+        var seller = currentSellerService.require(principal);
+        PageResponse<StockAuditLogResponse> response = inventoryService.getInventoryAuditLogs(seller.getId(), variantId, pageable);
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 
@@ -75,22 +91,34 @@ public class InventoryController {
             @AuthenticationPrincipal UserPrincipal principal,
             @PathVariable UUID variantId,
             @RequestBody Map<String, Integer> body) {
-        SellerProfileResponse seller = sellerService.getSellerByUserId(principal.getId());
-        int safetyStock = body.getOrDefault("safetyStock", 10);
+        var seller = currentSellerService.requireActive(principal);
+        Integer safetyStock = body == null ? null : body.get("safetyStock");
+        if (safetyStock == null || safetyStock < 0 || safetyStock > 100000) {
+            throw new com.ecommerce.marketplace.common.exception.RequestValidationException(
+                "Safety stock must be a whole number between 0 and 100000");
+        }
         inventoryService.updateSafetyStock(seller.getId(), variantId, safetyStock);
         return ResponseEntity.ok(ApiResponse.success("Safety stock threshold updated", null));
     }
 
     @GetMapping("/variant/{variantId}")
-    @Operation(summary = "Get stock for variant by variant ID and seller ID")
+    @PreAuthorize("hasAnyRole('SELLER', 'ADMIN', 'SUPER_ADMIN')")
+    @Operation(summary = "Get stock for a variant. Sellers always get their own stock; staff/admins pass sellerId.")
     public ResponseEntity<ApiResponse<InventoryStockResponse>> getStock(
+            @AuthenticationPrincipal UserPrincipal principal,
             @PathVariable UUID variantId,
-            @RequestParam UUID sellerId) {
-        InventoryStockResponse response = inventoryService.getStock(variantId, sellerId);
+            @RequestParam(required = false) UUID sellerId) {
+        boolean staff = CurrentSellerService.isAdmin(principal); // warehouse staff use /api/v1/wms/inventory
+        UUID scope = staff ? sellerId : currentSellerService.requireId(principal);
+        if (scope == null) {
+            throw new com.ecommerce.marketplace.common.exception.BusinessRuleException("sellerId is required", "SELLER_ID_REQUIRED");
+        }
+        InventoryStockResponse response = inventoryService.getStock(variantId, scope);
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 
     @PostMapping("/reserve")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN')")
     @Operation(summary = "Reserve stock for checkout (concurrency safe)")
     public ResponseEntity<ApiResponse<ReservationResponse>> reserveStock(
             @Valid @RequestBody ReserveStockRequest request) {

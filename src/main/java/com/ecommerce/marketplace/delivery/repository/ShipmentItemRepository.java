@@ -10,4 +10,6 @@ import java.util.UUID;
 @Repository
 public interface ShipmentItemRepository extends JpaRepository<ShipmentItem, UUID> {
     List<ShipmentItem> findByShipmentId(UUID shipmentId);
+
+    List<ShipmentItem> findByOrderItemId(UUID orderItemId);
 }

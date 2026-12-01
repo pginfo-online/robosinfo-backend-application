@@ -5,6 +5,7 @@ import com.cloudinary.utils.ObjectUtils;
 import com.ecommerce.marketplace.catalog.dto.ImageUploadResponse;
 import com.ecommerce.marketplace.common.dto.ApiResponse;
 import com.ecommerce.marketplace.common.exception.BusinessRuleException;
+import com.ecommerce.marketplace.common.security.FileUploadValidator;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
@@ -12,6 +13,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -40,21 +42,17 @@ public class MediaController {
     private String uploadDir;
 
     @PostMapping(value = "/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    @Operation(summary = "Upload image for products, listings, or seller verification")
+    @PreAuthorize("isAuthenticated()")
+    @Operation(summary = "Upload image or document for products, listings, or seller verification")
     public ResponseEntity<ApiResponse<ImageUploadResponse>> uploadImage(
             @RequestParam("file") MultipartFile file,
             @RequestParam(value = "folder", defaultValue = "products") String folder) {
 
-        if (file.isEmpty()) {
-            throw new BusinessRuleException("Cannot upload empty file", "EMPTY_FILE");
-        }
-
-        String originalFilename = file.getOriginalFilename() != null ? file.getOriginalFilename() : "upload";
-        String extension = "";
-        int dotIdx = originalFilename.lastIndexOf('.');
-        if (dotIdx > 0) {
-            extension = originalFilename.substring(dotIdx + 1).toLowerCase();
-        }
+        String safeFolder = FileUploadValidator.sanitizeFolder(folder);
+        String extension = ("documents".equals(safeFolder) || "sellers".equals(safeFolder))
+            ? FileUploadValidator.validateImageOrDocument(file)
+            : FileUploadValidator.validateImage(file);
+        folder = safeFolder;
 
         // Check if Cloudinary is configured with actual credentials
         if (cloudName != null && !cloudName.isBlank() && !cloudName.equalsIgnoreCase("mock")) {

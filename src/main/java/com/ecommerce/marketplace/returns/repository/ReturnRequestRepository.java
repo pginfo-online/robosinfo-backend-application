@@ -25,4 +25,6 @@ public interface ReturnRequestRepository extends JpaRepository<ReturnRequest, UU
     Page<ReturnRequest> findBySellerId(UUID sellerId, Pageable pageable);
 
     Page<ReturnRequest> findByStatus(ReturnStatus status, Pageable pageable);
+
+    Page<ReturnRequest> findBySellerIdAndStatus(UUID sellerId, ReturnStatus status, Pageable pageable);
 }

@@ -9,7 +9,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Production-safe lightweight .env loader for Spring Boot.
+ * Lightweight .env loader for Spring Boot. In the dev profile the .env file wins over inherited terminal
+ * variables (so stale keys from an earlier session can't silently take effect); otherwise the rules below apply.
  * Reads environment variables from a local .env file and injects them
  * into Java System Properties ONLY if they are not already set in OS environment
  * variables or System properties.
@@ -33,6 +34,15 @@ public final class DotenvLoader {
         candidates.add(new File(".env"));
         candidates.add(new File("backend/.env"));
         candidates.add(new File("../.env"));
+        candidates.add(new File("roboinfobackend/.env"));
+        // Started from another folder (IDE, parent dir): use the project dir of the compiled classes (target/classes → ../../.env)
+        try {
+            File classes = new File(DotenvLoader.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+            File projectDir = classes.getParentFile() != null ? classes.getParentFile().getParentFile() : null;
+            if (projectDir != null) candidates.add(new File(projectDir, ".env"));
+        } catch (Exception ignored) {
+            // code source not available (e.g. some launchers): fall back to the working-directory candidates
+        }
 
         File envFile = null;
         for (File candidate : candidates) {
@@ -47,6 +57,8 @@ public final class DotenvLoader {
         }
 
         int loadedCount = 0;
+        List<String> overridden = new ArrayList<>();
+        java.util.Map<String, String> fileValues = new java.util.LinkedHashMap<>();
         try (BufferedReader reader = new BufferedReader(
                 new InputStreamReader(new FileInputStream(envFile), StandardCharsets.UTF_8))) {
             String line;
@@ -70,14 +82,35 @@ public final class DotenvLoader {
                     value = value.substring(1, value.length() - 1);
                 }
 
-                // Only set if not already defined in OS env or System properties
-                if (System.getenv(key) == null && System.getProperty(key) == null) {
+                fileValues.put(key, value);
+            }
+
+            // Local dev: .env is the source of truth, so stale variables left in a terminal (e.g. old or empty
+            // Razorpay keys from an earlier session) can't silently win. Elsewhere real environment variables win.
+            String profile = firstNonBlank(System.getProperty("spring.profiles.active"), System.getenv("SPRING_PROFILES_ACTIVE"),
+                    fileValues.get("SPRING_PROFILES_ACTIVE"));
+            boolean dev = profile == null || java.util.Arrays.asList(profile.split(",")).stream().map(String::trim).anyMatch("dev"::equals);
+
+            for (java.util.Map.Entry<String, String> e : fileValues.entrySet()) {
+                String key = e.getKey();
+                String value = e.getValue();
+                if (System.getProperty(key) != null) {
+                    continue; // an explicit -Dkey=value always wins
+                }
+                String inherited = System.getenv(key);
+                if (inherited == null || inherited.isBlank()) {
                     System.setProperty(key, value);
+                    loadedCount++;
+                } else if (dev && !value.isBlank() && !inherited.equals(value)) {
+                    System.setProperty(key, value); // system properties take precedence over OS env in Spring
+                    overridden.add(key);
                     loadedCount++;
                 }
             }
-            System.out.printf("[DotenvLoader] Successfully loaded %d properties from: %s%n",
-                    loadedCount, envFile.getAbsolutePath());
+            System.out.printf("[DotenvLoader] Loaded %d properties from: %s%n", loadedCount, envFile.getAbsolutePath());
+            if (!overridden.isEmpty()) {
+                System.out.printf("[DotenvLoader] .env replaced stale terminal values for: %s%n", String.join(", ", overridden));
+            }
         } catch (Exception e) {
             System.err.printf("[DotenvLoader] Warning: Failed to load .env file from %s: %s%n",
                     envFile.getAbsolutePath(), e.getMessage());
@@ -85,6 +118,13 @@ public final class DotenvLoader {
 
         normalizeDatabaseUrl();
         normalizePort();
+    }
+
+    private static String firstNonBlank(String... values) {
+        for (String v : values) {
+            if (v != null && !v.isBlank()) return v;
+        }
+        return null;
     }
 
     /**

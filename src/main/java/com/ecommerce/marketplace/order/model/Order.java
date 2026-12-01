@@ -32,6 +32,7 @@ public class Order extends BaseEntity {
     @Builder.Default
     private OrderStatus status = OrderStatus.CREATED;
 
+    @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.JSON)
     @Column(name = "shipping_address_snapshot", nullable = false, columnDefinition = "jsonb")
     private String shippingAddressSnapshot;
 

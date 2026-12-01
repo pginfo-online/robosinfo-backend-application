@@ -45,6 +45,25 @@ public class CartService {
                 .build()));
     }
 
+    /** Most units of one listing a customer can hold in the cart. */
+    static final int MAX_QTY_PER_ITEM = 10;
+
+    /** Rejects quantities above live stock (available = physical - reserved - damaged) or the per-item cap. */
+    private void checkStock(SellerListing listing, int qty) {
+        if (qty > MAX_QTY_PER_ITEM) {
+            throw new com.ecommerce.marketplace.common.exception.BusinessRuleException(
+                "You can buy at most " + MAX_QTY_PER_ITEM + " of this item", "QTY_LIMIT");
+        }
+        int available = inventoryService.getStock(listing.getVariantId(), listing.getSellerId()).getAvailableQty();
+        if (available <= 0) {
+            throw new com.ecommerce.marketplace.common.exception.BusinessRuleException("This item is out of stock", "OUT_OF_STOCK");
+        }
+        if (qty > available) {
+            throw new com.ecommerce.marketplace.common.exception.BusinessRuleException(
+                "Only " + available + " left in stock", "INSUFFICIENT_STOCK");
+        }
+    }
+
     @Transactional
     public CartResponse addItem(UUID customerId, AddToCartRequest request) {
         Cart cart = getOrCreateCart(customerId);
@@ -59,15 +78,29 @@ public class CartService {
                 .orElseThrow(() -> new ResourceNotFoundException("Active seller listing for variant", request.getVariantId().toString()));
         }
 
+        // the listing must be live, for the requested variant, on an approved product
+        if (!Boolean.TRUE.equals(listing.getIsActive()) || !listing.getVariantId().equals(request.getVariantId())) {
+            throw new ResourceNotFoundException("Seller Listing", listing.getId().toString());
+        }
+        boolean approved = variantRepository.findById(listing.getVariantId())
+            .map(v -> v.getProduct().getStatus() == com.ecommerce.marketplace.catalog.model.ProductStatus.APPROVED
+                && !Boolean.FALSE.equals(v.getIsActive()))
+            .orElse(false);
+        if (!approved) {
+            throw new ResourceNotFoundException("Product variant", request.getVariantId().toString());
+        }
+
         CartItem item = cartItemRepository.findByCartIdAndSellerListingId(cart.getId(), listing.getId())
             .orElseGet(() -> CartItem.builder()
                 .cart(cart)
-                .variantId(request.getVariantId())
+                .variantId(listing.getVariantId())
                 .sellerListingId(listing.getId())
                 .qty(0)
                 .build());
 
-        item.setQty(item.getQty() + request.getQty());
+        int nextQty = item.getQty() + request.getQty();
+        checkStock(listing, nextQty);
+        item.setQty(nextQty);
         cartItemRepository.save(item);
 
         return getCartDetails(customerId);
@@ -86,6 +119,7 @@ public class CartService {
         if (request.getQty() <= 0) {
             cartItemRepository.delete(item);
         } else {
+            listingRepository.findById(item.getSellerListingId()).ifPresent(l -> checkStock(l, request.getQty()));
             item.setQty(request.getQty());
             cartItemRepository.save(item);
         }

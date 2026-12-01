@@ -48,6 +48,7 @@ public class PaymentIntent extends BaseEntity {
     @Column(name = "razorpay_signature", length = 255)
     private String razorpaySignature;
 
+    @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.JSON)
     @Column(name = "gateway_response", columnDefinition = "jsonb")
     private String gatewayResponse;
 

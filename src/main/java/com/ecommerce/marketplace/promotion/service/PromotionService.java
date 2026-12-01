@@ -125,6 +125,7 @@ public class PromotionService {
         if (couponRepository.findByCodeIgnoreCase(code).isPresent()) {
             throw new BusinessRuleException("Coupon code already exists", "DUPLICATE_COUPON_CODE");
         }
+        validateCouponRequest(request);
 
         Coupon coupon = Coupon.builder()
             .code(code)
@@ -144,6 +145,61 @@ public class PromotionService {
         coupon = couponRepository.save(coupon);
         log.info("Created coupon {}", code);
         return toResponse(coupon);
+    }
+
+    @Transactional
+    public CouponResponse updateCoupon(UUID couponId, CreateCouponRequest request) {
+        Coupon coupon = couponRepository.findById(couponId)
+            .orElseThrow(() -> new ResourceNotFoundException("Coupon", couponId.toString()));
+        validateCouponRequest(request);
+
+        String code = request.getCode().toUpperCase().trim();
+        couponRepository.findByCodeIgnoreCase(code).ifPresent(existing -> {
+            if (!existing.getId().equals(couponId)) {
+                throw new BusinessRuleException("Coupon code already exists", "DUPLICATE_COUPON_CODE");
+            }
+        });
+
+        coupon.setCode(code);
+        coupon.setDescription(request.getDescription());
+        coupon.setDiscountType(request.getDiscountType());
+        coupon.setDiscountValue(request.getDiscountValue());
+        coupon.setMinOrderValuePaisa(request.getMinOrderValuePaisa() != null ? request.getMinOrderValuePaisa() : 0L);
+        coupon.setMaxDiscountCapPaisa(request.getMaxDiscountCapPaisa());
+        coupon.setStartDate(request.getStartDate());
+        coupon.setEndDate(request.getEndDate());
+        if (request.getUsageLimitPerUser() != null) {
+            coupon.setUsageLimitPerUser(request.getUsageLimitPerUser());
+        }
+        if (request.getTotalUsageLimit() != null) {
+            coupon.setTotalUsageLimit(request.getTotalUsageLimit());
+        }
+
+        coupon = couponRepository.save(coupon);
+        log.info("Updated coupon {}", code);
+        return toResponse(coupon);
+    }
+
+    @Transactional
+    public void deleteCoupon(UUID couponId) {
+        Coupon coupon = couponRepository.findById(couponId)
+            .orElseThrow(() -> new ResourceNotFoundException("Coupon", couponId.toString()));
+        coupon.setIsActive(false);
+        couponRepository.save(coupon);
+        log.info("Deactivated coupon {}", coupon.getCode());
+    }
+
+    private void validateCouponRequest(CreateCouponRequest request) {
+        if (request.getEndDate() != null && request.getStartDate() != null
+                && !request.getEndDate().isAfter(request.getStartDate())) {
+            throw new BusinessRuleException("Coupon end date must be after start date", "INVALID_DATE_RANGE");
+        }
+        if (request.getDiscountValue() == null || request.getDiscountValue() <= 0) {
+            throw new BusinessRuleException("Discount value must be positive", "INVALID_DISCOUNT");
+        }
+        if (request.getDiscountType() == DiscountType.PERCENTAGE && request.getDiscountValue() > 100) {
+            throw new BusinessRuleException("Percentage discount cannot exceed 100%", "INVALID_DISCOUNT");
+        }
     }
 
     @Transactional

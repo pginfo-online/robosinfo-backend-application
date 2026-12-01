@@ -75,11 +75,12 @@ public class SupportTicketService {
             .orElseThrow(() -> new ResourceNotFoundException("Support Ticket", ticketId.toString()));
 
         boolean isInternal = Boolean.TRUE.equals(request.getIsInternalNote());
-        if (senderRole == SenderRole.CUSTOMER) {
+        if (senderRole != SenderRole.SUPPORT_AGENT) {
+            // customers and sellers may only write on their own tickets, never internal notes
             if (!ticket.getCustomerId().equals(senderId)) {
-                throw new BusinessRuleException("Ticket does not belong to customer", "FORBIDDEN");
+                throw new ResourceNotFoundException("Support Ticket", ticketId.toString());
             }
-            isInternal = false; // Customers cannot create internal notes
+            isInternal = false;
         }
 
         String attachmentJson = null;
@@ -159,7 +160,7 @@ public class SupportTicketService {
             .orElseThrow(() -> new ResourceNotFoundException("Support Ticket", ticketId.toString()));
 
         if (!isStaff && !ticket.getCustomerId().equals(userId)) {
-            throw new BusinessRuleException("Ticket does not belong to customer", "FORBIDDEN");
+            throw new ResourceNotFoundException("Support Ticket", ticketId.toString());
         }
 
         return toResponse(ticket, isStaff);

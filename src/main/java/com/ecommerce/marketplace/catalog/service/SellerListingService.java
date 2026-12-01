@@ -33,6 +33,7 @@ public class SellerListingService {
     private final BrandRepository brandRepository;
     private final ProductImageRepository imageRepository;
     private final InventoryRepository inventoryRepository;
+    private final com.ecommerce.marketplace.seller.repository.SellerRepository sellerRepository;
 
     @Transactional
     public SellerListingResponse createOrUpdateListing(UUID sellerId, SellerListingRequest request) {
@@ -69,26 +70,12 @@ public class SellerListingService {
 
     @Transactional(readOnly = true)
     public PageResponse<SellerListingDetailResponse> getMyListingsEnriched(
-            UUID sellerId, Pageable pageable, String search, Boolean isActive) {
+            UUID sellerId, Pageable pageable, String search, Boolean isActive, UUID productId) {
 
-        Page<SellerListing> page;
-        if (isActive != null) {
-            page = listingRepository.findBySellerIdAndIsActive(sellerId, isActive, pageable);
-        } else {
-            page = listingRepository.findBySellerId(sellerId, pageable);
-        }
-
+        String q = search == null || search.isBlank() ? null : search.trim();
+        Page<SellerListing> page = listingRepository.searchSellerListings(sellerId, isActive, productId, q, pageable);
         List<SellerListingDetailResponse> enrichedList = page.getContent().stream()
             .map(this::toListingDetailResponse)
-            .filter(item -> {
-                if (search == null || search.isBlank()) {
-                    return true;
-                }
-                String q = search.toLowerCase().trim();
-                return (item.getProductTitle() != null && item.getProductTitle().toLowerCase().contains(q))
-                    || (item.getSku() != null && item.getSku().toLowerCase().contains(q))
-                    || (item.getBrandName() != null && item.getBrandName().toLowerCase().contains(q));
-            })
             .collect(Collectors.toList());
 
         return new PageResponse<>(enrichedList, page.getTotalElements(), null, page.hasNext());
@@ -100,7 +87,7 @@ public class SellerListingService {
             .orElseThrow(() -> new ResourceNotFoundException("Listing", listingId.toString()));
 
         if (!listing.getSellerId().equals(sellerId)) {
-            throw new BusinessRuleException("You do not have permission to view this listing", "ACCESS_DENIED");
+            throw new ResourceNotFoundException("Seller listing", listingId.toString());
         }
 
         return toListingDetailResponse(listing);
@@ -112,7 +99,7 @@ public class SellerListingService {
             .orElseThrow(() -> new ResourceNotFoundException("Listing", listingId.toString()));
 
         if (!listing.getSellerId().equals(sellerId)) {
-            throw new BusinessRuleException("You do not have permission to modify this listing", "ACCESS_DENIED");
+            throw new ResourceNotFoundException("Seller listing", listingId.toString());
         }
 
         if (request.getMrpPaisa() != null) {
@@ -144,7 +131,7 @@ public class SellerListingService {
             .orElseThrow(() -> new ResourceNotFoundException("Listing", listingId.toString()));
 
         if (!listing.getSellerId().equals(sellerId)) {
-            throw new BusinessRuleException("You do not have permission to delete this listing", "ACCESS_DENIED");
+            throw new ResourceNotFoundException("Seller listing", listingId.toString());
         }
 
         listing.setIsActive(false);
@@ -222,6 +209,8 @@ public class SellerListingService {
     }
 
     public SellerListingResponse toListingResponse(SellerListing listing) {
+        int available = inventoryRepository.findByVariantIdAndSellerId(listing.getVariantId(), listing.getSellerId())
+            .map(i -> Math.max(0, i.getAvailableQty())).orElse(0);
         return SellerListingResponse.builder()
             .id(listing.getId())
             .sellerId(listing.getSellerId())
@@ -231,6 +220,9 @@ public class SellerListingService {
             .isActive(listing.getIsActive())
             .condition(listing.getCondition())
             .fulfillmentType(listing.getFulfillmentType())
+            .sellerName(sellerRepository.findById(listing.getSellerId()).map(x -> x.getBusinessName()).orElse(null))
+            .availableQty(available)
+            .inStock(available > 0)
             .build();
     }
 }

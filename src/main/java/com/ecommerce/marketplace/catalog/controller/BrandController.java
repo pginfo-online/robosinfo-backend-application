@@ -24,7 +24,7 @@ public class BrandController {
     private final BrandService brandService;
 
     @GetMapping
-    @Operation(summary = "List all active brands")
+    @Operation(summary = "List all brands")
     public ResponseEntity<ApiResponse<List<BrandResponse>>> getAllBrands() {
         List<BrandResponse> brands = brandService.getAllBrands();
         return ResponseEntity.ok(ApiResponse.success(brands));
@@ -43,5 +43,31 @@ public class BrandController {
     public ResponseEntity<ApiResponse<BrandResponse>> createBrand(@Valid @RequestBody BrandRequest request) {
         BrandResponse response = brandService.createBrand(request);
         return ResponseEntity.ok(ApiResponse.success("Brand created", response));
+    }
+
+    @PutMapping("/{id}")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN')")
+    @Operation(summary = "Update an existing brand (Admin only)")
+    public ResponseEntity<ApiResponse<BrandResponse>> updateBrand(
+            @PathVariable UUID id,
+            @Valid @RequestBody BrandRequest request) {
+        BrandResponse response = brandService.updateBrand(id, request);
+        return ResponseEntity.ok(ApiResponse.success("Brand updated", response));
+    }
+
+    @PatchMapping("/{id}/toggle-active")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN')")
+    @Operation(summary = "Toggle brand active/inactive status (Admin only)")
+    public ResponseEntity<ApiResponse<BrandResponse>> toggleBrandActive(@PathVariable UUID id) {
+        BrandResponse response = brandService.toggleBrandActive(id);
+        return ResponseEntity.ok(ApiResponse.success("Brand status toggled", response));
+    }
+
+    @DeleteMapping("/{id}")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN')")
+    @Operation(summary = "Soft-delete a brand (Admin only)")
+    public ResponseEntity<ApiResponse<Void>> deleteBrand(@PathVariable UUID id) {
+        brandService.deleteBrand(id);
+        return ResponseEntity.ok(ApiResponse.success("Brand deactivated", null));
     }
 }

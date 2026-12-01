@@ -44,7 +44,7 @@ public class ReviewService {
             .orElseThrow(() -> new ResourceNotFoundException("Order", request.getOrderId().toString()));
 
         if (!order.getCustomerId().equals(customerId)) {
-            throw new BusinessRuleException("Order does not belong to customer", "FORBIDDEN");
+            throw new ResourceNotFoundException("Order", request.getOrderId().toString());
         }
 
         // Verified Buyer check: order must be DELIVERED
@@ -130,10 +130,13 @@ public class ReviewService {
             .orElseThrow(() -> new ResourceNotFoundException("Review", reviewId.toString()));
 
         if (review.getSellerId() == null || !review.getSellerId().equals(sellerId)) {
-            throw new BusinessRuleException("Only the seller of this product can respond to this review", "FORBIDDEN");
+            throw new ResourceNotFoundException("Review", reviewId.toString());
+        }
+        if (review.getSellerResponse() != null && !review.getSellerResponse().isBlank()) {
+            throw new BusinessRuleException("You have already responded to this review", "ALREADY_RESPONDED");
         }
 
-        review.setSellerResponse(response);
+        review.setSellerResponse(response.trim());
         review.setSellerRespondedAt(Instant.now());
         review = reviewRepository.save(review);
         log.info("Seller {} responded to review {}", sellerId, reviewId);
@@ -173,6 +176,21 @@ public class ReviewService {
             .totalReviews(total)
             .starCounts(starCounts)
             .build();
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<ReviewResponse> getSellerReviews(UUID sellerId, boolean unansweredOnly, Pageable pageable) {
+        Page<Review> page = unansweredOnly
+            ? reviewRepository.findBySellerIdAndSellerResponseIsNull(sellerId, pageable)
+            : reviewRepository.findBySellerId(sellerId, pageable);
+        java.util.Map<UUID, String> titles = new java.util.HashMap<>();
+        List<ReviewResponse> data = page.getContent().stream().map(r -> {
+            ReviewResponse res = toResponse(r);
+            res.setProductTitle(titles.computeIfAbsent(r.getProductId(),
+                id -> productRepository.findById(id).map(p -> p.getTitle()).orElse(null)));
+            return res;
+        }).collect(Collectors.toList());
+        return new PageResponse<>(data, page.getTotalElements(), null, page.hasNext());
     }
 
     @Transactional(readOnly = true)

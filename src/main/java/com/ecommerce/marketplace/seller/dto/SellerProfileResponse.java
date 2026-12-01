@@ -30,4 +30,7 @@ public class SellerProfileResponse {
     private Long totalOrders;
     private String email;
     private String phone;
+    private String rejectionReason;
+    private java.time.Instant submittedAt;
+    private java.time.Instant reviewedAt;
 }

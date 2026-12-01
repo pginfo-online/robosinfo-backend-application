@@ -46,8 +46,28 @@ public class NotificationController {
     @Operation(summary = "Get notification history for authenticated user")
     public ResponseEntity<ApiResponse<PageResponse<NotificationResponse>>> getMyNotifications(
             @AuthenticationPrincipal UserPrincipal principal,
+            @RequestParam(defaultValue = "false") boolean unreadOnly,
             @PageableDefault(size = 20) Pageable pageable) {
-        PageResponse<NotificationResponse> response = PageResponse.from(notificationHub.getMyNotifications(principal.getId(), pageable));
+        PageResponse<NotificationResponse> response = PageResponse.from(notificationHub.getMyNotifications(principal.getId(), unreadOnly, pageable));
         return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @GetMapping("/me/unread-count")
+    @Operation(summary = "Number of unread notifications for the authenticated user")
+    public ResponseEntity<ApiResponse<java.util.Map<String, Long>>> unreadCount(@AuthenticationPrincipal UserPrincipal principal) {
+        return ResponseEntity.ok(ApiResponse.success(java.util.Map.of("count", notificationHub.unreadCount(principal.getId()))));
+    }
+
+    @PostMapping("/{id}/read")
+    @Operation(summary = "Mark one notification as read")
+    public ResponseEntity<ApiResponse<NotificationResponse>> markRead(
+            @AuthenticationPrincipal UserPrincipal principal, @PathVariable java.util.UUID id) {
+        return ResponseEntity.ok(ApiResponse.success(notificationHub.markRead(principal.getId(), id)));
+    }
+
+    @PostMapping("/me/read-all")
+    @Operation(summary = "Mark all of the authenticated user's notifications as read")
+    public ResponseEntity<ApiResponse<java.util.Map<String, Integer>>> markAllRead(@AuthenticationPrincipal UserPrincipal principal) {
+        return ResponseEntity.ok(ApiResponse.success(java.util.Map.of("updated", notificationHub.markAllRead(principal.getId()))));
     }
 }
