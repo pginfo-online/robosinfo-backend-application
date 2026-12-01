@@ -271,6 +271,20 @@ class WarehouseOwnershipIntegrationTest extends IntegrationTestBase {
         ResponseEntity<String> sellerPack = call(HttpMethod.POST, "/api/v1/orders/seller/" + second.getId() + "/pack", null, st.seller().token());
         assertThat(sellerPack.getStatusCode().value()).isEqualTo(409);
         assertThat(sellerPack.getBody()).contains("FULFILLED_BY_WAREHOUSE");
+
+        // ...but the seller can take it over and ship it from their own stock while the warehouse hasn't started on it
+        String it2 = "/api/v1/fulfilment/items/" + second.getId();
+        assertThat(data(call(HttpMethod.GET, it2 + "/transitions", null, st.seller().token())).path("canShipYourself").asBoolean()).isTrue();
+        assertThat(call(HttpMethod.POST, it2 + "/ship-yourself", null, staff1.token()).getStatusCode().value()).isEqualTo(403);
+        assertThat(call(HttpMethod.POST, it2 + "/ship-yourself", null, seller("Nosy Traders").token()).getStatusCode().value()).isEqualTo(404);
+        JsonNode mine = data(call(HttpMethod.POST, it2 + "/ship-yourself", null, st.seller().token()));
+        assertThat(mine.path("fulfilmentType").asText()).isEqualTo("SELLER");
+        assertThat(mine.path("transitions").toString()).contains("PACKED");
+        assertThat(findShipment(data(call(HttpMethod.GET, "/api/v1/wms/shipments?stage=READY", null, staff1.token())), second.getOrder().getOrderNumber())).isNull();
+        assertThat(data(call(HttpMethod.POST, it2 + "/transitions", Map.of("to", "PACKED"), st.seller().token())).path("status").asText()).isEqualTo("PACKED");
+        assertThat(data(call(HttpMethod.POST, it2 + "/transitions", Map.of("to", "SHIPPED", "carrierName", "Shiprocket", "trackingNumber", "SR-1"),
+            st.seller().token())).path("status").asText()).isEqualTo("SHIPPED");
+        assertThat(call(HttpMethod.POST, it2 + "/ship-yourself", null, st.seller().token()).getStatusCode().value()).isEqualTo(409);
     }
 
     // ─── 7. Returns: receive, QC, restock ────────────────────────────────

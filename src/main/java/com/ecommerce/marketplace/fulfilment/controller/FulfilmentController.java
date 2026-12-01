@@ -44,6 +44,13 @@ public class FulfilmentController {
         return ResponseEntity.ok(ApiResponse.success("Status updated", service.transitionItem(p, id, req)));
     }
 
+    @PostMapping("/items/{id}/ship-yourself")
+    @Operation(summary = "Seller: ship a warehouse-fulfilled item from your own stock (before the warehouse starts picking it)")
+    public ResponseEntity<ApiResponse<TransitionsView>> shipYourself(@AuthenticationPrincipal UserPrincipal p, @PathVariable UUID id,
+                                                                     @RequestParam(required = false) Long version) {
+        return ResponseEntity.ok(ApiResponse.success("You now ship this item yourself", service.shipYourself(p, id, version)));
+    }
+
     @GetMapping("/shipments/{id}/transitions")
     @Operation(summary = "Current fulfilment status of a shipment and what the caller may change it to")
     public ResponseEntity<ApiResponse<TransitionsView>> shipmentTransitions(@AuthenticationPrincipal UserPrincipal p, @PathVariable UUID id) {

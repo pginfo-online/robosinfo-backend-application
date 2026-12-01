@@ -5,6 +5,7 @@ import com.ecommerce.marketplace.common.exception.RequestValidationException;
 import com.ecommerce.marketplace.common.exception.ResourceNotFoundException;
 import com.ecommerce.marketplace.common.exception.UnauthorizedException;
 import com.ecommerce.marketplace.delivery.model.Shipment;
+import com.ecommerce.marketplace.common.exception.ForbiddenException;
 import com.ecommerce.marketplace.delivery.model.ShipmentItem;
 import com.ecommerce.marketplace.delivery.model.ShipmentStatus;
 import com.ecommerce.marketplace.delivery.repository.ShipmentItemRepository;
@@ -95,7 +96,8 @@ public class FulfilmentService {
     }
 
     public record TransitionsView(String subject, UUID id, UUID orderId, FulfilmentStatus status, FulfilmentType fulfilmentType,
-                                  ActorRole actorRole, Long version, List<StatusTransitionPolicy.Allowed> transitions) {}
+                                  ActorRole actorRole, Long version, List<StatusTransitionPolicy.Allowed> transitions,
+                                  boolean canShipYourself) {}
 
     public record HistoryEntry(UUID id, String entityType, UUID entityId, String fromStatus, String toStatus, String actorRole,
                                String actorName, String reason, String carrierName, String trackingNumber, String trackingUrl, Instant at) {}
@@ -228,13 +230,14 @@ public class FulfilmentService {
         // a warehouse item can't be withdrawn by its seller once it is on a pick list
         if (a.role() == ActorRole.SELLER && typeOf(item) == FulfilmentType.WAREHOUSE && !st.isShippedOrLater() && inFulfilment(item)) allowed.clear();
         if (a.role() == ActorRole.SELLER || a.role() == ActorRole.ADMIN) allowed.removeIf(t -> !paidFor(item) && t.to() != CANCELLED);
-        return new TransitionsView("ORDER_ITEM", item.getId(), item.getOrder().getId(), st, typeOf(item), a.role(), item.getVersion(), allowed);
+        return new TransitionsView("ORDER_ITEM", item.getId(), item.getOrder().getId(), st, typeOf(item), a.role(), item.getVersion(), allowed,
+            a.role() == ActorRole.SELLER && canShipYourself(item, st));
     }
 
     private TransitionsView view(Actor a, Shipment s) {
         FulfilmentStatus st = statusOf(s);
         return new TransitionsView("SHIPMENT", s.getId(), s.getOrderId(), st, typeOf(s), a.role(), s.getVersion(),
-            policy.allowed(a.role(), typeOf(s), st));
+            policy.allowed(a.role(), typeOf(s), st), false);
     }
 
     // ── Transitions (HTTP entry points) ─────────────────────────────────
@@ -260,6 +263,52 @@ public class FulfilmentService {
     @Transactional(noRollbackFor = OtpMismatchException.class)
     public void transitionShipmentAs(Actor a, UUID shipmentId, TransitionRequest req, boolean fromScanner) {
         applyToShipment(a, shipment(shipmentId), req, fromScanner);
+    }
+
+    private boolean canShipYourself(OrderItem item, FulfilmentStatus st) {
+        return typeOf(item) == FulfilmentType.WAREHOUSE && st == PLACED && paidFor(item) && !inFulfilment(item);
+    }
+
+    /**
+     * The seller ships a warehouse-fulfilled item from their own stock instead. Only while the warehouse hasn't started on
+     * it (paid, not on a pick list): the unit the order took from the warehouse goes back to sellable warehouse stock, the
+     * item leaves the warehouse shipment, and from now on it follows the seller flow (pack, ship, courier steps).
+     */
+    @Transactional
+    public TransitionsView shipYourself(UserPrincipal p, UUID itemId, Long version) {
+        OrderItem item = item(itemId);
+        Actor a = actorForItem(p, item);
+        if (a.role() != ActorRole.SELLER) {
+            throw new ForbiddenException("Only the item's seller can take over shipping", "SELLER_ONLY");
+        }
+        checkVersion(version, item.getVersion());
+        if (typeOf(item) != FulfilmentType.WAREHOUSE) {
+            throw new BusinessRuleException("You already ship this item yourself", "ALREADY_SELF_FULFILLED");
+        }
+        if (!canShipYourself(item, statusOf(item))) {
+            throw new BusinessRuleException("The warehouse has already started on this item (or it isn't paid yet)", "ALREADY_IN_FULFILMENT");
+        }
+        Order order = item.getOrder();
+        UUID warehouseId = item.getFulfillmentWarehouseId();
+        // the warehouse still holds the unit: put it back into sellable stock there
+        if (item.getReservationId() != null) {
+            reservationRepository.findById(item.getReservationId())
+                .ifPresent(r -> inventoryService.returnCancelledStock(r.getReservationKey(), order.getId()));
+        }
+        // leave the warehouse shipment (cancel it when nothing else is on it)
+        for (ShipmentItem si : shipmentItemRepository.findByOrderItemId(item.getId())) {
+            Shipment s = si.getShipment();
+            if (s.getStatus() == ShipmentStatus.CANCELLED || s.getWarehouseId() == null) continue;
+            s.getItems().remove(si);
+            if (s.getItems().isEmpty() && s.getStatus().canTransitionTo(ShipmentStatus.CANCELLED)) s.setStatus(ShipmentStatus.CANCELLED);
+            shipmentRepository.saveAndFlush(s);
+        }
+        item.setFulfillmentWarehouseId(null);
+        orderItemRepository.saveAndFlush(item);
+        record(EntityType.ORDER_ITEM, item.getId(), order.getId(), PLACED, PLACED, a, "Seller ships this item from their own stock", null);
+        notificationHub.notifyWarehouseStaff(warehouseId, "Removed from Outbound: " + order.getOrderNumber(),
+            "The seller is shipping this item themselves. Its unit is back in sellable stock.");
+        return view(a, item(itemId));
     }
 
     /** Seller-panel shortcuts (pack / ship / cancel) go through the same policy. */
